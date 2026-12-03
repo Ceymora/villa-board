@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.03-inventory-by-villa2';
+const APP_VERSION = 'v2026.12.03-std-reports';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -11008,7 +11008,7 @@ function billsReportDraw(source){
   const tbl = source === 'villa' ? 'rpt-table' : 'r-table';
   const pays = x => x.f.pays.length ? x.f.pays.map(p => `<div>${esc(bpPayText(source, p))}${p.note ? ` <span style="opacity:.6">· ${esc(p.note)}</span>` : ''}</div>`).join('') : '<span style="opacity:.6">–</span>';
   const balTotal = part.concat(unpaid).reduce((s, x) => s + x.f.balance, 0), doneTotal = done.reduce((s, x) => s + x.b.amount, 0);
-  ov.querySelector('[data-bp-rbody]').innerHTML = `
+  const oldHtml = `
     <div style="display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 10px;">
       <div style="background:#fff4e6;border:1px solid #f08c00;border-radius:8px;padding:8px 12px;"><div style="font-size:11px;opacity:.7">STILL OWED (balance)</div><b style="font-size:17px">${m(balTotal)}</b></div>
       <div style="background:#e9f7ef;border:1px solid #2f9e5b;border-radius:8px;padding:8px 12px;"><div style="font-size:11px;opacity:.7">FULLY SETTLED (shown below)</div><b style="font-size:17px">${m(doneTotal)}</b></div></div>
@@ -11023,6 +11023,37 @@ function billsReportDraw(source){
     ${done.length ? `<table class="${tbl}" style="width:100%"><thead><tr><th>Settled on</th><th>Bill date</th><th>Bill</th><th style="${T()}">Bill amount</th><th>Payments</th></tr></thead><tbody>
       ${done.map(x => `<tr><td><b>${esc(fmtDayY(settledDate(x)))}</b></td><td>${esc(fmtDayY(x.b.date))}</td><td>${esc(x.b.title)}</td><td style="${T()}">${esc(rmoney(x.b.amount))}</td><td style="font-size:12px">${x.f.pays.length ? pays(x) : '<span style="opacity:.6">marked settled when entered</span>'}</td></tr>`).join('')}
       <tr><td colspan="3"><b>Total settled</b></td><td style="${T()};font-weight:700">${esc(rmoney(doneTotal))}</td><td></td></tr></tbody></table>` : '<div style="opacity:.7;">None in this period.</div>'}`;
+  const body = ov.querySelector('[data-bp-rbody]');
+  const tabs = `<div class="std-views no-print"><button type="button" class="${BRV.view === 'std' ? 'on' : ''}" data-brview="std">📑 Standard report</button><button type="button" class="${BRV.view === 'old' ? 'on' : ''}" data-brview="old">🖨️ Earlier layout</button></div>`;
+  if(BRV.view === 'std'){
+    body.innerHTML = tabs + '<div data-bp-std></div>';
+    stdRender(body.querySelector('[data-bp-std]'), billsStdSpec(source, { part, unpaid, done, settledDate }));
+  } else body.innerHTML = tabs + oldHtml;
+  body.querySelectorAll('[data-brview]').forEach(b => b.addEventListener('click', () => { BRV.view = b.dataset.brview; billsReportDraw(source); }));
+}
+const BRV = { view:'std' };
+/* The standard layout for the bills report: summary, then part-paid / not paid / settled as sortable tables. */
+function billsStdSpec(source, d){
+  const cur = source === 'villa' ? 'LKR' : 'Rs.';
+  const num = n => Math.round((Number(n) || 0) * 100) / 100;
+  const pays = x => x.f.pays.map(p => bpPayText(source, p) + (p.note ? ' (' + p.note + ')' : '')).join(' | ');
+  const place = source === 'villa' ? 'Villa / place' : 'Category';
+  const colsOpen = [{ k:'bdate', label:'Bill date', type:'date', w:13 }, { k:'bill', label:'Bill', type:'text', w:40 }, { k:'place', label:place, type:'text', w:18 },
+    { k:'balance', label:'Balance due (' + cur + ')', type:'num', w:17 }, { k:'amount', label:'Bill amount', type:'num', w:15 }, { k:'paid', label:'Paid so far', type:'num', w:15 }, { k:'payments', label:'Paid on (date — amount)', type:'text', w:46 }];
+  const open = x => ({ bdate:x.b.date, bill:x.b.title, place:x.b.place || '', balance:num(x.f.balance), amount:num(x.b.amount), paid:num(x.f.paid), payments:pays(x) });
+  const colsDone = [{ k:'sdate', label:'Settled on', type:'date', w:13 }, { k:'bdate', label:'Bill date', type:'date', w:13 }, { k:'bill', label:'Bill', type:'text', w:40 }, { k:'place', label:place, type:'text', w:18 },
+    { k:'amount', label:'Bill amount (' + cur + ')', type:'num', w:17 }, { k:'payments', label:'Payments', type:'text', w:52 }];
+  const secPart = { id:'part', title:'1. Part-paid — balance still due', short:'Part-paid', color:'#f08c00', columns:colsOpen, rows:d.part.map(open) };
+  const secUnp = { id:'unpaid', title:'2. Not paid at all yet', short:'Not paid', color:'#e03131', columns:colsOpen.filter(c => c.k !== 'paid' && c.k !== 'payments'), rows:d.unpaid.map(open) };
+  const secDone = { id:'done', title:'3. Fully settled', short:'Settled', color:'#2f9e5b', columns:colsDone, rows:d.done.map(x => ({ sdate:d.settledDate(x), bdate:x.b.date, bill:x.b.title, place:x.b.place || '', amount:num(x.b.amount), payments:pays(x) })) };
+  const sum = (list, k) => list.reduce((n, r) => n + (r[k] || 0), 0);
+  const period = [d.from || d.to ? 'settled ' + (d.from || '…') + ' → ' + (d.to || '…') : '', 'printed ' + todayISO()].filter(Boolean).join(' · ');
+  return { id:'billsrep_' + source, title:'Bills report — ' + (source === 'villa' ? 'villas' : 'restaurant'), subtitle:period + ' · amounts in ' + cur, cur,
+    filename:'bills-report-' + source + '-' + todayISO() + '.xlsx', notes:[],
+    summary:[{ label:'Part-paid (balance due)', color:'#f08c00', count:secPart.rows.length, amount:sum(secPart.rows, 'balance'), counted:true },
+             { label:'Not paid at all', color:'#e03131', count:secUnp.rows.length, amount:sum(secUnp.rows, 'balance'), counted:true },
+             { label:'Fully settled', color:'#2f9e5b', count:secDone.rows.length, amount:sum(secDone.rows, 'amount'), counted:false, note:'already paid — shown for the record' }],
+    totalLabel:'Still owed', extra:[], sections:[secPart, secUnp, secDone] };
 }
 function billsReportCsv(source){
   const { part, unpaid, done, settledDate } = billsReportData(source);
@@ -11749,7 +11780,7 @@ function renderAdvReport(){
           : t.settled && canEdit() && !t.undoRequestedBy ? `<button class="adv-undo-btn" data-adv-askundo="${esc(String(t.id))}">↩ Request undo</button>` : ''}
       </td></tr>`;
   }).join('');
-  body.innerHTML = `
+  const oldHtml = `
     <div class="rpt-head"><div class="rpt-title">Staff advances${who ? ' — ' + esc(who) : ''}</div>
       <div class="rpt-sub">Given: ${esc(r.label)} · ${rows.length} advance${rows.length === 1 ? '' : 's'} · amounts in LKR</div></div>
     <div class="rpt-section-title">By person</div>
@@ -11763,6 +11794,12 @@ function renderAdvReport(){
       <thead><tr><th>Given on</th><th>Person</th><th>From</th><th class="r">Given</th><th class="r">Bills</th><th class="r">Returned</th><th class="r">Extra paid</th><th>Settled</th><th class="r">Still holding</th><th class="no-print"></th></tr></thead>
       <tbody>${detail}</tbody></table>
     <div class="rpt-note">Still holding = given + extra paid − bills − cash returned, for advances not yet settled. A settled advance that does not balance is flagged in red.</div>`;
+  const tabs = `<div class="std-views no-print"><button type="button" class="${ARV.view === 'std' ? 'on' : ''}" data-arview="std">📑 Standard report</button><button type="button" class="${ARV.view === 'old' ? 'on' : ''}" data-arview="old">🖨️ Earlier layout (with Settle / Undo buttons)</button></div>`;
+  if(ARV.view === 'std'){
+    body.innerHTML = tabs + '<div data-adv-std></div>';
+    stdRender(body.querySelector('[data-adv-std]'), advStdSpec(rows, r.label, who, tot));
+  } else body.innerHTML = tabs + oldHtml;
+  body.querySelectorAll('[data-arview]').forEach(b => b.addEventListener('click', () => { ARV.view = b.dataset.arview; renderAdvReport(); }));
   const find = id => allCashTxns.find(t => String(t.id) === String(id));
   body.querySelectorAll('[data-adv-open]').forEach(b => b.addEventListener('click', ()=>{
     const t = find(b.dataset.advOpen); if(!t) return;
@@ -11771,6 +11808,28 @@ function renderAdvReport(){
   }));
   body.querySelectorAll('[data-adv-undo]').forEach(b => b.addEventListener('click', ()=>{ const t = find(b.dataset.advUndo); if(t) advApproveUndo(t); }));
   body.querySelectorAll('[data-adv-askundo]').forEach(b => b.addEventListener('click', ()=>{ const t = find(b.dataset.advAskundo); if(t) advRequestUndo(t); }));
+}
+const ARV = { view:'std' };
+/* Standard layout for the staff-advances report: a summary, then one sortable table per person. */
+function advStdSpec(rows, label, who, tot){
+  const L = n => Math.round(Number(n) || 0);
+  const palette = ['#0c8599', '#3b5bdb', '#f08c00', '#e64980', '#2f9e5b', '#7048e8', '#a06800'];
+  const people = [...new Set(rows.map(t => t.employeeName || '—'))].sort();
+  const cols = [{ k:'date', label:'Given on', type:'date', w:13 }, { k:'details', label:'Voucher / note', type:'text', w:30 }, { k:'from', label:'From', type:'text', w:20 },
+    { k:'given', label:'Given (LKR)', type:'num', w:14 }, { k:'bills', label:'Bills', type:'num', w:12 }, { k:'returned', label:'Cash returned', type:'num', w:14 }, { k:'paidOut', label:'Extra paid', type:'num', w:12 },
+    { k:'holding', label:'Still holding', type:'num', w:14 }, { k:'status', label:'Status', type:'text', w:34 }];
+  const sections = people.map((n, i) => {
+    const list = rows.filter(t => (t.employeeName || '—') === n).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    return { id:'p' + i, title:(i + 1) + '. ' + n, short:n, color:palette[i % palette.length], columns:cols, rows:list.map(t => {
+      const f = advFigures(t), hold = t.settled ? 0 : Math.max(0, f.left);
+      const status = t.settled ? 'Settled' + (t.settledDate ? ' ' + t.settledDate : '') + (Math.abs(f.left) >= 1 ? (f.left > 0 ? ' — LKR ' + L(f.left) + ' not accounted for' : ' — bills exceed advance') : '') : 'Open';
+      return { date:t.date, details:[t.voucherNo, t.note].filter(Boolean).join(' · '), from:payLabel(t), given:L(t.amount), bills:L(f.billed), returned:L(f.returned), paidOut:L(f.paidOut), holding:L(hold), status };
+    }) };
+  });
+  const summary = sections.map(sec => ({ label:sec.short, color:sec.color, count:sec.rows.length, amount:sec.rows.reduce((n, r) => n + r.given, 0), counted:true }));
+  return { id:'advrep', title:'Staff advances' + (who ? ' — ' + who : ''), subtitle:label + ' · ' + rows.length + ' advance' + (rows.length === 1 ? '' : 's') + ' · amounts in LKR', cur:'LKR',
+    filename:'staff-advances-' + todayISO() + '.xlsx', notes:['Still holding = given + extra paid − bills − cash returned, for advances not yet settled.'],
+    summary, totalLabel:'Total given', extra:[{ label:'Bills', amount:L(tot.billed) }, { label:'Cash returned', amount:L(tot.returned) }, { label:'Extra paid', amount:L(tot.paidOut) }, { label:'Still holding', amount:L(tot.holding) }], sections };
 }
 function exportAdvReportCSV(){
   const rows = advRptRows();
@@ -15329,13 +15388,38 @@ function renderStoreRpt(){
     detail += `<div class="rpt-section"><div class="rpt-section-title">${esc(INV_LOCATION_LABELS[loc] || loc)}
         <span class="rpt-section-count">${sec.count} transfer${sec.count === 1 ? '' : 's'} · LKR ${Math.round(sec.total).toLocaleString()}</span></div>${sec.html}</div>`;
   }
-  document.getElementById('storeRptBody').innerHTML = `<div class="rpt-doc" id="storeRptDoc">
+  const oldHtml = `<div class="rpt-doc" id="storeRptDoc">
     <div class="cmp-head">Store issues — ${esc(r.label)}</div>
     <div class="cmp-sub">${places.length === 1 ? esc(INV_LOCATION_LABELS[places[0]] || places[0]) : 'All villas and the office'} · values in LKR</div>
     <table class="rpt-table"><thead><tr><th>Place</th><th class="c">Transfers</th><th class="c">Items</th><th class="r">Value (LKR)</th></tr></thead>
       <tbody>${summary}<tr class="subtotal"><td>Total</td><td class="c">${grandN}</td><td></td><td class="r">${Math.round(grand).toLocaleString()}</td></tr></tbody></table>
     ${detail}
   </div>`;
+  const host = document.getElementById('storeRptBody');
+  const tabs = `<div class="std-views no-print"><button type="button" class="${SRV.view === 'std' ? 'on' : ''}" data-srview="std">📑 Standard report</button><button type="button" class="${SRV.view === 'old' ? 'on' : ''}" data-srview="old">🖨️ Earlier layout</button></div>`;
+  if(SRV.view === 'std'){
+    host.innerHTML = tabs + '<div data-sr-std></div>';
+    stdRender(host.querySelector('[data-sr-std]'), storeStdSpec(r, places));
+  } else host.innerHTML = tabs + oldHtml;
+  host.querySelectorAll('[data-srview]').forEach(b => b.addEventListener('click', () => { SRV.view = b.dataset.srview; renderStoreRpt(); }));
+}
+const SRV = { view:'std' };
+/* Standard layout for "what Store issued": a summary per place, then one sortable table per place. */
+function storeStdSpec(r, places){
+  const palette = ['#3b5bdb', '#0c8599', '#f08c00', '#e64980', '#2f9e5b', '#7048e8', '#a06800', '#e03131', '#495057'];
+  const cols = [{ k:'date', label:'Date', type:'date', w:14 }, { k:'item', label:'Item', type:'text', w:40 }, { k:'note', label:'Notes', type:'text', w:36 },
+    { k:'value', label:'Value (LKR)', type:'num', w:16 }, { k:'qty', label:'Qty', type:'num', w:10 }];
+  const sections = [], summary = [];
+  places.forEach((loc, i) => {
+    const name = INV_LOCATION_LABELS[loc] || loc, color = palette[i % palette.length];
+    const out = storeIssueLines(loc, r.from, r.to).map(x => ({ date:x.t.date, item:x.t.item, qty:Number(x.t.qty) || 0, value:x.value === null ? null : Math.round(x.value),
+      note:[x.t.note, x.value === null ? 'no price yet' : x.estimated ? 'valued at the average price Store paid' : ''].filter(Boolean).join(' · ') }));
+    sections.push({ id:'p' + i, title:(i + 1) + '. ' + name, short:name, color, columns:cols, rows:out });
+    summary.push({ label:name, color, count:out.length, amount:out.reduce((n, x) => n + (x.value || 0), 0), counted:true });
+  });
+  const slug = x => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return { id:'storerep', title:'Store issues — ' + r.label, subtitle:(places.length === 1 ? (INV_LOCATION_LABELS[places[0]] || places[0]) : 'All villas and the office') + ' · values in LKR', cur:'LKR',
+    filename:'store-issues-' + slug(r.label) + '.xlsx', notes:['Stock sent out of Store. A line with no price yet is valued at the average price Store paid for that item.'], summary, totalLabel:'Total issued', extra:[], sections };
 }
 function openStoreRpt(){
   const sel = document.getElementById('storeRptPlace');
@@ -21674,6 +21758,8 @@ function restLoyverseShow(lv, info){
   let ok = 0, bad = 0, missing = 0, diffSum = 0;
   const T = { lc:0, lk:0, lt:0, lo:0, lT:0, ec:0, ek:0, et:0, eT:0, rc:0, days:0 };   // column totals
   const toCopy = [];
+  const rmDay = {};
+  (lv.removed || []).forEach(x => { const o = rmDay[x.day] = rmDay[x.day] || { n:0, amt:0 }; o.n++; o.amt += Number(x.amount) || 0; });
   const rows = restDaysOf(from, to).map(d => {
     const a = sumSales(salesBetween(d, d), info);
     const b = Object.assign({ cash:0, card:0, transfer:0, other:0, total:0, receipts:0, refunds:0 }, L[d] || {});
@@ -21704,7 +21790,7 @@ function restLoyverseShow(lv, info){
         : `⚠️ Check<div style="font-size:11px;color:#6b7280">Entered by ${esc(enteredBy)}</div>${notes.length ? `<div style="font-size:11px;color:#c92a2a">${esc(notes.join(' · '))}</div>` : ''}`;
       diffCell = `<span style="font-weight:700;color:${Math.abs(diff) < 1 ? '#1f7a55' : '#c92a2a'}">${Math.abs(diff) < 1 ? '0' : (diff > 0 ? '+' : '') + rnum(diff)}</span>`;
     }
-    return `<tr><td>${esc(rLong(d))}<div class="r-muted" style="font-size:11px">${esc(b.receipts)} receipts${b.refunds ? ' · ' + esc(b.refunds) + ' refunds' : ''}</div></td>
+    return `<tr><td>${esc(rLong(d))}<div class="r-muted" style="font-size:11px">${esc(b.receipts)} receipts${b.refunds ? ' · ' + esc(b.refunds) + ' refunds' : ''}</div>${rmDay[d] ? `<div style="font-size:11px;color:#c92a2a;font-weight:700">⚠ ${rmDay[d].n} cancelled/refunded · ${esc(rs(rmDay[d].amt))}</div>` : ''}</td>
       <td class="n">${rnum(b.cash)}</td><td class="n">${rnum(b.card)}</td><td class="n">${rnum(b.transfer)}</td>
       <td class="n">${b.other ? `<span style="color:#c92a2a">${rnum(b.other)}</span>` : '—'}</td>
       <td class="n" style="font-weight:700">${rnum(b.total)}</td>
@@ -21742,9 +21828,47 @@ function restLoyverseShow(lv, info){
         <td class="n" style="color:${Math.abs(diffSum) < 1 ? '#1f7a55' : '#c92a2a'}">${Math.abs(diffSum) < 1 ? '0' : (diffSum > 0 ? '+' : '') + rnum(diffSum)}</td>
         <td style="font-weight:600;font-size:12px">${missing ? `${missing} day${missing > 1 ? 's' : ''} not entered yet` : 'All days entered'}</td></tr></tfoot>` : ''}</table></div>
       <div class="r-note">Loyverse payment types are counted as — <b>Cash:</b> ${nameLine('cash')} · <b>Card:</b> ${nameLine('card')} · <b>Transfer:</b> ${nameLine('transfer')}${names.other && names.other.length ? ` · <b style="color:#c92a2a">Not sorted:</b> ${nameLine('other')} (rename it in Loyverse to include "card" or "transfer")` : ''}.<br>
-        Refunds in Loyverse are taken off the day they happened. Days follow Sri Lanka time.</div></div>`;
+        Refunds in Loyverse are taken off the day they happened. Days follow Sri Lanka time.</div></div>
+    <div id="lvRemoved"></div>`;
+  restLoyverseRemoved(lv, info);
   const btn = document.getElementById('lvCopy');
   if(btn) btn.addEventListener('click', () => restLoyverseCopy(toCopy, lv, info));
+}
+
+/* Cancelled and refunded Loyverse bills: listed per day, saved once (file 69), with a reason note Makky / the manager can add. */
+async function restLoyverseRemoved(lv, info){
+  const box = document.getElementById('lvRemoved'); if(!box) return;
+  const live = lv.removed || [], rid = REST.id, from = lv.from || REST.lvFrom, to = lv.to || REST.lvTo;
+  let rows = null, missing = false;
+  if(live.length && restEdits(rid)){
+    const ins = live.map(x => ({ restaurant:rid, day:x.day, kind:x.kind, receipt_number:x.number || ('?' + x.day + x.at), receipt_at:x.at || null, amount:x.amount || 0, refund_for:x.refund_for || null, employee:x.employee || null }));
+    const r = await sb.from('loyverse_removed').upsert(ins, { onConflict:'restaurant,receipt_number,kind', ignoreDuplicates:true });
+    if(r.error && /loyverse_removed/.test(r.error.message || '')) missing = true;
+  }
+  if(!missing){
+    const r = await sb.from('loyverse_removed').select('*').eq('restaurant', rid).gte('day', from).lte('day', to).order('day').order('receipt_at').limit(2000);
+    if(r.error) missing = true; else rows = r.data || [];
+  }
+  if(REST.id !== rid || !document.getElementById('lvRemoved')) return;
+  const list = rows || live.map(x => ({ day:x.day, kind:x.kind, receipt_number:x.number, receipt_at:x.at, amount:x.amount, refund_for:x.refund_for, employee:x.employee, note:'' }));
+  if(!list.length){ box.innerHTML = '<div class="r-box"><h3><span>Cancelled / refunded bills</span></h3><div class="r-muted">None in these days.</div></div>'; return; }
+  const tot = list.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const byDay = {}; list.forEach(x => { byDay[x.day] = (byDay[x.day] || 0) + Number(x.amount || 0); });
+  const tm = d => { try{ return d ? new Date(d).toLocaleTimeString('en-GB', { hour:'2-digit', minute:'2-digit', timeZone:'Asia/Colombo' }) : ''; }catch(_e){ return ''; } };
+  const edit = restEdits(rid) && !missing;
+  box.innerHTML = `<div class="r-box"><h3><span>Cancelled / refunded bills</span><small>${list.length} bill${list.length === 1 ? '' : 's'} · ${esc(rs(tot))} in total</small></h3>
+    ${missing ? '<div class="r-warn">Run <b>69-supabase-loyverse-removed-bills.sql</b> in Supabase to keep these on record and add reasons. Showing what Loyverse says right now.</div>' : ''}
+    <div class="r-scroll"><table class="r-table"><thead><tr><th>Day</th><th>Time</th><th>Bill no.</th><th>What</th><th class="n">Amount</th><th>Rung by</th><th>Reason / note</th></tr></thead><tbody>
+    ${list.map((x, i) => `<tr><td>${esc(rLong(x.day))}</td><td>${esc(tm(x.receipt_at))}</td><td>${esc(x.receipt_number)}</td>
+      <td>${x.kind === 'refund' ? '↩ Refund' + (x.refund_for ? ' of ' + esc(x.refund_for) : '') : '✖ Cancelled'}</td><td class="n" style="font-weight:700">${esc(rs(x.amount))}</td>
+      <td>${esc(x.employee || '—')}</td>
+      <td>${edit ? `<input type="text" data-rmnote="${esc(x.id)}" maxlength="300" value="${esc(x.note || '')}" placeholder="Why? e.g. wrong bill" style="width:100%;min-width:180px">` : esc(x.note || '')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="r-note">Per day: ${Object.keys(byDay).sort().map(d => esc(rLong(d)) + ' — ' + esc(rs(byDay[d]))).join(' · ')}. Loyverse does not say why a bill was removed — add the reason in the note. Bills never paid (an open ticket deleted before payment) are not kept by Loyverse, so they cannot show here.</div></div>`;
+  box.querySelectorAll('[data-rmnote]').forEach(inp => inp.addEventListener('change', async () => {
+    const { error } = await sb.from('loyverse_removed').update({ note:inp.value.trim() || null }).eq('id', inp.dataset.rmnote);
+    inp.style.outline = error ? '2px solid #c92a2a' : '2px solid #2f9e5b'; setTimeout(() => { inp.style.outline = ''; }, 1500);
+  }));
 }
 /* Days with Loyverse sales and nothing entered here become one "Whole day (Loyverse)" line each. */
 async function restLoyverseCopy(days, lv, info){
