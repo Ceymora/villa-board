@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.03-inventory-by-villa';
+const APP_VERSION = 'v2026.12.03-inventory-by-villa2';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -11944,6 +11944,18 @@ function invHeldAt(stock, loc){
   }
   return Object.keys(stock).map(n => ({ name:n, qty:Number(stock[n][loc]) || 0, last:last[n] || '' })).filter(r => r.qty !== 0).sort((a, b) => a.name.localeCompare(b.name));
 }
+function invHistoryAt(loc, q){
+  const money = n => n ? 'LKR ' + Math.round(n).toLocaleString('en-US') : '';
+  const purchases = allInvTxns.filter(t => t.type === 'purchase');
+  const keep = t => !q || String(t.item).toLowerCase().includes(q);
+  const byNewest = (a, b) => (b.date || '').localeCompare(a.date || '');
+  const dist = allInvTxns.filter(t => t.type === 'distribute' && (loc === 'store' || t.toVilla === loc) && keep(t)).sort(byNewest).map(t => {
+    const pu = purchases.find(x => x.item === t.item && x.qty === t.qty && x.date === t.date);
+    return { date:t.date, item:t.item, qty:t.qty, to:t.toVilla, note:t.note || '', cost:pu ? money(pu.amount) : '' };
+  });
+  const buys = loc === 'store' ? purchases.filter(keep).sort(byNewest).map(t => ({ date:t.date, item:t.item, qty:t.qty, note:t.note || '', cost:money(t.amount) })) : [];
+  return { dist, buys };
+}
 function invViewRender(stock){
   const sw = document.getElementById('invSwitch'), vv = document.getElementById('invVillaView'), wrap = document.getElementById('invWrap');
   if(!sw || !vv || !wrap) return;
@@ -11959,6 +11971,7 @@ function invViewRender(stock){
   const rows = invHeldAt(stock, INVV.loc).filter(r => !q || r.name.toLowerCase().includes(q));
   const place = places.find(x => x.id === INVV.loc);
   const total = rows.reduce((t, r) => t + r.qty, 0);
+  const H = invHistoryAt(INVV.loc, q), isStore = INVV.loc === 'store', lbl = id => (places.find(x => x.id === id) || { name:id }).name;
   const dd = d => { try{ return d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }) : '—'; }catch(_e){ return d || '—'; } };
   vv.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${places.map(x => `<button type="button" class="invloc${x.id === INVV.loc ? ' on' : ''}" data-loc="${esc(x.id)}">${esc(x.name)}<small>${counts[x.id]}</small></button>`).join('')}</div>
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
@@ -11967,13 +11980,19 @@ function invViewRender(stock){
       <button type="button" class="add-booking-btn" id="invVPrint">🖨️ Print</button></div>
     <div class="invlist"><table><thead><tr><th>Item</th><th class="q">Quantity</th><th>${INVV.loc === 'store' ? 'Last bought' : 'Last sent here'}</th></tr></thead><tbody>
       ${rows.length ? rows.map(r => `<tr><td>${esc(r.name)}</td><td class="q">${r.qty}</td><td class="d">${esc(dd(r.last))}</td></tr>`).join('') : `<tr><td colspan="3" class="inv-empty" style="padding:18px;text-align:center">${q ? 'No item matches.' : 'Nothing is recorded at ' + esc(place.name) + ' yet.'}</td></tr>`}
-    </tbody></table></div>`;
+    </tbody></table></div>
+    ${isStore ? `<h4 style="margin:18px 0 6px;">🛒 Purchases into the Store <small style="font-weight:600;color:var(--muted)">(${H.buys.length})</small></h4>
+      <div class="invlist" style="min-height:0;max-height:320px"><table><thead><tr><th>Date</th><th>Item</th><th class="q">Qty</th><th>Cost</th><th>Note</th></tr></thead><tbody>${H.buys.length ? H.buys.map(r => `<tr><td class="d">${esc(dd(r.date))}</td><td>${esc(r.item)}</td><td class="q">${r.qty}</td><td>${esc(r.cost)}</td><td class="d">${esc(r.note)}</td></tr>`).join('') : '<tr><td colspan="5" class="inv-empty" style="padding:14px;text-align:center">No purchases.</td></tr>'}</tbody></table></div>` : ''}
+    <h4 style="margin:18px 0 6px;">${isStore ? '📤 Sent out from the Store' : '📥 Sent to ' + esc(place.name) + ' (distribution)'} <small style="font-weight:600;color:var(--muted)">(${H.dist.length})</small></h4>
+    <div class="invlist" style="min-height:0;max-height:360px"><table><thead><tr><th>Date</th>${isStore ? '<th>Sent to</th>' : ''}<th>Item</th><th class="q">Qty</th>${isStore ? '' : '<th>Purchase cost</th>'}<th>Note</th></tr></thead><tbody>${H.dist.length ? H.dist.map(r => `<tr><td class="d">${esc(dd(r.date))}</td>${isStore ? '<td>' + esc(lbl(r.to)) + '</td>' : ''}<td>${esc(r.item)}</td><td class="q">${r.qty}</td>${isStore ? '' : '<td>' + esc(r.cost) + '</td>'}<td class="d">${esc(r.note)}</td></tr>`).join('') : '<tr><td colspan="6" class="inv-empty" style="padding:14px;text-align:center">Nothing sent yet.</td></tr>'}</tbody></table></div>`;
   vv.querySelectorAll('[data-loc]').forEach(b => b.onclick = () => { INVV.loc = b.dataset.loc; INVV.q = ''; invViewRender(computeStock()); });
   const qi = vv.querySelector('#invVQ');
   qi.oninput = () => { INVV.q = qi.value; clearTimeout(INVV.t); INVV.t = setTimeout(() => { invViewRender(computeStock()); const n = document.getElementById('invVQ'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 200); };
   vv.querySelector('#invVPrint').onclick = () => {
     const w = window.open('', '_blank'); if(!w){ alert('Please allow pop-ups to print.'); return; }
-    w.document.write('<!doctype html><meta charset="utf-8"><title>' + esc(place.name) + ' stock</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#13233a}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #ccd;padding:6px 9px;text-align:left}th{background:#f2f4f8}td.q,th.q{text-align:right}</style><h2>' + esc(place.name) + ' — stock list</h2><div style="color:#667;margin-bottom:10px">Printed ' + esc(dd(todayISO())) + (q ? ' · filter: “' + esc(INVV.q.trim()) + '”' : '') + '</div><table><thead><tr><th>Item</th><th class="q">Quantity</th><th>' + (INVV.loc === 'store' ? 'Last bought' : 'Last sent here') + '</th></tr></thead><tbody>' + rows.map(r => '<tr><td>' + esc(r.name) + '</td><td class="q">' + r.qty + '</td><td>' + esc(dd(r.last)) + '</td></tr>').join('') + '<tr><td><b>Total</b></td><td class="q"><b>' + total + '</b></td><td></td></tr></tbody></table>');
+    w.document.write('<!doctype html><meta charset="utf-8"><title>' + esc(place.name) + ' stock</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#13233a}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #ccd;padding:6px 9px;text-align:left}th{background:#f2f4f8}td.q,th.q{text-align:right}</style><h2>' + esc(place.name) + ' — stock list</h2><div style="color:#667;margin-bottom:10px">Printed ' + esc(dd(todayISO())) + (q ? ' · filter: “' + esc(INVV.q.trim()) + '”' : '') + '</div><table><thead><tr><th>Item</th><th class="q">Quantity</th><th>' + (INVV.loc === 'store' ? 'Last bought' : 'Last sent here') + '</th></tr></thead><tbody>' + rows.map(r => '<tr><td>' + esc(r.name) + '</td><td class="q">' + r.qty + '</td><td>' + esc(dd(r.last)) + '</td></tr>').join('') + '<tr><td><b>Total</b></td><td class="q"><b>' + total + '</b></td><td></td></tr></tbody></table>'
+      + (isStore ? '<h3>Purchases into the Store</h3><table><thead><tr><th>Date</th><th>Item</th><th class="q">Qty</th><th>Cost</th><th>Note</th></tr></thead><tbody>' + H.buys.map(r => '<tr><td>' + esc(dd(r.date)) + '</td><td>' + esc(r.item) + '</td><td class="q">' + r.qty + '</td><td>' + esc(r.cost) + '</td><td>' + esc(r.note) + '</td></tr>').join('') + '</tbody></table>' : '')
+      + '<h3>' + (isStore ? 'Sent out from the Store' : 'Sent to ' + esc(place.name)) + '</h3><table><thead><tr><th>Date</th>' + (isStore ? '<th>Sent to</th>' : '') + '<th>Item</th><th class="q">Qty</th>' + (isStore ? '' : '<th>Purchase cost</th>') + '<th>Note</th></tr></thead><tbody>' + H.dist.map(r => '<tr><td>' + esc(dd(r.date)) + '</td>' + (isStore ? '<td>' + esc(lbl(r.to)) + '</td>' : '') + '<td>' + esc(r.item) + '</td><td class="q">' + r.qty + '</td>' + (isStore ? '' : '<td>' + esc(r.cost) + '</td>') + '<td>' + esc(r.note) + '</td></tr>').join('') + '</tbody></table>');
     w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
   };
 }
