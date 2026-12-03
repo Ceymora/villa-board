@@ -1395,7 +1395,8 @@
     .inv-table tbody tr:hover td{ background:#fcfaf6; }
     .earn-total-row td{ background:var(--soft); }
     /* Inventory: the header row (villa names) and the Item column stay in view while you scroll */
-    #invTable{ overflow:visible; }
+    #invWrap{ overflow:auto; max-height:calc(100vh - 230px); min-height:260px; border:1px solid var(--board-line); border-radius:14px; background:#fff; margin-bottom:18px; }
+    #invTable{ overflow:visible; border:0; border-radius:0; margin-bottom:0; }
     #invTable th{ position:sticky; top:0; z-index:5; background:var(--soft,#f6f2ea); box-shadow:0 1px 0 var(--board-line); }
     #invTable th:first-child, #invTable td:first-child{ position:sticky; left:0; background:#fff; }
     #invTable th:first-child{ z-index:6; background:var(--soft,#f6f2ea); }
@@ -2087,7 +2088,7 @@
         </div>
       </div>
 
-      <table class="inv-table" id="invTable">
+      <div id="invWrap"><table class="inv-table" id="invTable">
         <thead>
           <tr>
             <th>Item</th>
@@ -2098,7 +2099,7 @@
           </tr>
         </thead>
         <tbody id="invBody"></tbody>
-      </table>
+      </table></div>
 
       <div class="manage-section" style="margin-top:0;border-top:none;padding-top:0;">
         <div class="villatabs" style="margin-bottom:8px;">
@@ -4647,7 +4648,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.03-inventory-freeze';
+const APP_VERSION = 'v2026.12.03-inventory-freeze2';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
