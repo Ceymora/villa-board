@@ -1394,6 +1394,20 @@
     .inv-table tbody tr:last-child td{ border-bottom:none; }
     .inv-table tbody tr:hover td{ background:#fcfaf6; }
     .earn-total-row td{ background:var(--soft); }
+    /* Inventory: "By villa" view */
+    #invSwitch{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 12px; }
+    .invmode{ border:1.5px solid var(--board-line); background:#fff; border-radius:999px; padding:7px 16px; font-weight:700; font-size:13px; cursor:pointer; }
+    .invmode.on{ background:#1e3a5f; border-color:#1e3a5f; color:#fff; }
+    .invloc{ border:1.5px solid var(--board-line); background:#fff; border-radius:12px; padding:8px 14px; font-weight:700; font-size:13px; cursor:pointer; }
+    .invloc.on{ background:#2f7d5b; border-color:#2f7d5b; color:#fff; }
+    .invloc small{ font-weight:600; opacity:.75; margin-left:4px; }
+    #invVillaView .invlist{ border:1px solid var(--board-line); border-radius:14px; background:#fff; overflow:auto; max-height:calc(100vh - 330px); min-height:200px; }
+    #invVillaView table{ width:100%; border-collapse:separate; border-spacing:0; }
+    #invVillaView th{ position:sticky; top:0; background:var(--soft,#f6f2ea); text-align:left; font-size:11.5px; text-transform:uppercase; color:var(--muted); padding:10px 14px; border-bottom:1px solid var(--board-line); }
+    #invVillaView td{ padding:11px 14px; border-bottom:1px solid #efeae0; font-size:14px; }
+    #invVillaView td.q{ text-align:right; font-weight:800; font-size:16px; } #invVillaView th.q{ text-align:right; }
+    #invVillaView td.d{ color:var(--muted); font-size:12.5px; white-space:nowrap; }
+
     /* Inventory: the header row (villa names) and the Item column stay in view while you scroll */
     #invWrap{ overflow:auto; max-height:calc(100vh - 230px); min-height:260px; border:1px solid var(--board-line); border-radius:14px; background:#fff; margin-bottom:18px; }
     #invTable{ overflow:visible; border:0; border-radius:0; margin-bottom:0; }
@@ -2088,6 +2102,8 @@
         </div>
       </div>
 
+      <div id="invSwitch" class="no-print"></div>
+      <div id="invVillaView" style="display:none"></div>
       <div id="invWrap"><table class="inv-table" id="invTable">
         <thead>
           <tr>
@@ -4648,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.03-inventory-freeze2';
+const APP_VERSION = 'v2026.12.03-inventory-by-villa';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -11916,8 +11932,54 @@ function computeStock(){
   return items;
 }
 
+
+/* ---- Inventory "By villa" view: pick a place, see only what it holds ---- */
+const INVV = { mode:'all', loc:null, q:'' };
+function invPlaces(){ return VR_VILLAS.map(v => ({ id:v.id, name:v.name.replace(/ Villa$/, '') })).concat([{ id:'office', name:'Office' }, { id:'store', name:'Store' }]); }
+function invHeldAt(stock, loc){
+  const last = {};
+  for(const t of allInvTxns){
+    const into = loc === 'store' ? t.type === 'purchase' : (t.type === 'distribute' && t.toVilla === loc);
+    if(into && t.date && (!last[t.item] || t.date > last[t.item])) last[t.item] = t.date;
+  }
+  return Object.keys(stock).map(n => ({ name:n, qty:Number(stock[n][loc]) || 0, last:last[n] || '' })).filter(r => r.qty !== 0).sort((a, b) => a.name.localeCompare(b.name));
+}
+function invViewRender(stock){
+  const sw = document.getElementById('invSwitch'), vv = document.getElementById('invVillaView'), wrap = document.getElementById('invWrap');
+  if(!sw || !vv || !wrap) return;
+  const places = invPlaces();
+  if(!INVV.loc || !places.some(x => x.id === INVV.loc)) INVV.loc = places[0].id;
+  wrap.style.display = INVV.mode === 'all' ? '' : 'none';
+  vv.style.display = INVV.mode === 'villa' ? '' : 'none';
+  sw.innerHTML = `<button type="button" class="invmode${INVV.mode === 'all' ? ' on' : ''}" data-m="all">📋 All items</button><button type="button" class="invmode${INVV.mode === 'villa' ? ' on' : ''}" data-m="villa">🏠 By villa</button>`;
+  sw.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { INVV.mode = b.dataset.m; invViewRender(computeStock()); });
+  if(INVV.mode !== 'villa') return;
+  const counts = {}; places.forEach(x => { counts[x.id] = invHeldAt(stock, x.id).length; });
+  const q = INVV.q.trim().toLowerCase();
+  const rows = invHeldAt(stock, INVV.loc).filter(r => !q || r.name.toLowerCase().includes(q));
+  const place = places.find(x => x.id === INVV.loc);
+  const total = rows.reduce((t, r) => t + r.qty, 0);
+  const dd = d => { try{ return d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day:'2-digit', month:'short', year:'numeric' }) : '—'; }catch(_e){ return d || '—'; } };
+  vv.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">${places.map(x => `<button type="button" class="invloc${x.id === INVV.loc ? ' on' : ''}" data-loc="${esc(x.id)}">${esc(x.name)}<small>${counts[x.id]}</small></button>`).join('')}</div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
+      <h3 style="margin:0;">${esc(place.name)} <small style="font-weight:600;color:var(--muted)">— ${rows.length} item${rows.length === 1 ? '' : 's'}, ${total} in total</small></h3><span style="flex:1"></span>
+      <input type="search" id="invVQ" placeholder="🔍 Search an item" value="${esc(INVV.q)}" style="min-width:200px;">
+      <button type="button" class="add-booking-btn" id="invVPrint">🖨️ Print</button></div>
+    <div class="invlist"><table><thead><tr><th>Item</th><th class="q">Quantity</th><th>${INVV.loc === 'store' ? 'Last bought' : 'Last sent here'}</th></tr></thead><tbody>
+      ${rows.length ? rows.map(r => `<tr><td>${esc(r.name)}</td><td class="q">${r.qty}</td><td class="d">${esc(dd(r.last))}</td></tr>`).join('') : `<tr><td colspan="3" class="inv-empty" style="padding:18px;text-align:center">${q ? 'No item matches.' : 'Nothing is recorded at ' + esc(place.name) + ' yet.'}</td></tr>`}
+    </tbody></table></div>`;
+  vv.querySelectorAll('[data-loc]').forEach(b => b.onclick = () => { INVV.loc = b.dataset.loc; INVV.q = ''; invViewRender(computeStock()); });
+  const qi = vv.querySelector('#invVQ');
+  qi.oninput = () => { INVV.q = qi.value; clearTimeout(INVV.t); INVV.t = setTimeout(() => { invViewRender(computeStock()); const n = document.getElementById('invVQ'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 200); };
+  vv.querySelector('#invVPrint').onclick = () => {
+    const w = window.open('', '_blank'); if(!w){ alert('Please allow pop-ups to print.'); return; }
+    w.document.write('<!doctype html><meta charset="utf-8"><title>' + esc(place.name) + ' stock</title><style>body{font-family:Arial,sans-serif;padding:24px;color:#13233a}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #ccd;padding:6px 9px;text-align:left}th{background:#f2f4f8}td.q,th.q{text-align:right}</style><h2>' + esc(place.name) + ' — stock list</h2><div style="color:#667;margin-bottom:10px">Printed ' + esc(dd(todayISO())) + (q ? ' · filter: “' + esc(INVV.q.trim()) + '”' : '') + '</div><table><thead><tr><th>Item</th><th class="q">Quantity</th><th>' + (INVV.loc === 'store' ? 'Last bought' : 'Last sent here') + '</th></tr></thead><tbody>' + rows.map(r => '<tr><td>' + esc(r.name) + '</td><td class="q">' + r.qty + '</td><td>' + esc(dd(r.last)) + '</td></tr>').join('') + '<tr><td><b>Total</b></td><td class="q"><b>' + total + '</b></td><td></td></tr></tbody></table>');
+    w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  };
+}
 function renderInventory(){
   const stock = computeStock();
+  invViewRender(stock);
   const invBody = document.getElementById('invBody');
   invBody.innerHTML = '';
 
