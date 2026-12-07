@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.07-excel-everywhere';
+const APP_VERSION = 'v2026.12.07-office-statement';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -14533,13 +14533,16 @@ function openStaffAdvanceStatement(name){
   // ---- The simple way: his balance, and one form for each invoice he brings back ----
   const open = advances.filter(t => isAdvanceParent(t) && !t.settled);
   const mayChange = canChange('pettycash');
-  const holding = open.reduce((n, t) => n + advFigures(t).left, 0);
+  /* Same number as the card: given − billed − returned (for Office also the cash in the office box). */
+  const officeBox = name === 'Office' ? allCashTxns.filter(t => t.card === 'ceymora').reduce((n, t) => n + cardEffect(t), 0) : 0;
+  const holding = (w.balance || 0) + officeBox;
+  const openLeft = open.reduce((n, t) => n + advFigures(t).left, 0);
   const placeOpts = Object.keys(FOR_LABELS).map(k => `<option value="${esc(k)}"${k === advHomePlace(name) ? ' selected' : ''}>${esc(FOR_LABELS[k])}</option>`).join('');
   let html = `<div class="simple-adv">
     <div class="sa-balance ${holding < 0 ? 'neg' : ''}">
       <div class="sa-label">${esc(name)} is holding</div>
       <div class="sa-amount" id="saHolding">${money(holding)}</div>
-      <div class="sa-sub">${open.length ? `from ${open.length} open advance${open.length === 1 ? '' : 's'} (${open.map(t => money(t.amount) + ' on ' + esc(fmtDay(t.date))).join(', ')})` : 'No open advance.'}</div>
+      <div class="sa-sub">${name === 'Office' ? `Cash in the office ${money(officeBox)} + advances given to the office ${money(w.balance || 0)} (given ${money(w.given)} − billed ${money(w.spent)}${w.returned ? ' − returned ' + money(w.returned) : ''}). ` : ''}${Math.abs(holding - openLeft - officeBox) >= 1 ? `Open advances account for ${money(openLeft)}; the rest is from settled advances not fully accounted for. ` : ''}${open.length ? `from ${open.length} open advance${open.length === 1 ? '' : 's'} (${open.map(t => money(t.amount) + ' on ' + esc(fmtDay(t.date))).join(', ')})` : 'No open advance.'}</div>
     </div>
     <div id="saMsg" class="sa-msg" style="display:none;"></div>
     ${mayChange && open.length ? `<div class="sa-form" id="saForm">
