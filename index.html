@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.03-std-reports';
+const APP_VERSION = 'v2026.12.07-excel-everywhere';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -6942,6 +6942,67 @@ function stdWorkbook(spec){
   }
   return STDX.build(sheets);
 }
+/* A styled Excel file (title, banded rows, frozen header, filter, totals) from any simple table: head + rows (+ a totals row). */
+function stdSimpleSheet(title, subtitle, head, rows, used, isFirst){
+  const S = STDX.S, n = head.length;
+  const isNum = i => rows.length && rows.every(r => r[i] === null || r[i] === undefined || r[i] === '' || typeof r[i] === 'number') && rows.some(r => typeof r[i] === 'number');
+  const num = head.map((_h, i) => i > 0 && isNum(i));
+  const r = [], mg = [], h = {};
+  r.push([{ v:title, s:S.title }]); h[0] = 28; mg.push(`A1:${STDX.col(n - 1)}1`);
+  r.push([{ v:(subtitle ? subtitle + ' · ' : '') + 'Printed ' + fmtDayY(todayISO()), s:S.sub }]); mg.push(`A2:${STDX.col(n - 1)}2`);
+  r.push([]);
+  r.push(head.map(x => ({ v:x, s:S.head }))); h[3] = 30;
+  const first = r.length + 1;
+  rows.forEach((row, ri) => { const b = ri % 2; r.push(head.map((_h, i) => num[i] ? { v:row[i] === null || row[i] === '' || row[i] === undefined ? null : Number(row[i]), s:b ? S.numB : S.num } : { v:String(row[i] === null || row[i] === undefined ? '' : row[i]), s:b ? S.textB : S.text })); });
+  const last = r.length;
+  if(rows.length && num.some(Boolean)){
+    r.push(head.map((_h, i) => i === 0 ? { v:'Total', s:S.totL } : num[i] ? { f:`SUBTOTAL(109,${STDX.col(i)}${first}:${STDX.col(i)}${Math.max(last, first)})`, v:rows.reduce((a, row) => a + (Number(row[i]) || 0), 0), s:S.totN } : { v:'', s:S.totL }));
+  }
+  const widths = head.map((x, i) => Math.min(44, Math.max(10, String(x).length + 3, ...rows.slice(0, 80).map(row => String(row[i] === null || row[i] === undefined ? '' : row[i]).length + 2))));
+  return { name:stdSheetName(title.slice(0, 28), used || new Set()), rows:r, merges:mg, heights:h, widths, first:!!isFirst, freeze:4, filter:rows.length ? `A4:${STDX.col(n - 1)}${last}` : null };
+}
+function stdSimpleXlsx(title, subtitle, head, rows, tot, filename){
+  return STDX.build([stdSimpleSheet(title, subtitle, head, rows, new Set(), true)]);
+}
+/* Any report on screen -> a styled Excel file: every table inside it becomes a sheet (numbers stay numbers). */
+function stdHtmlXlsx(root, title, subtitle){
+  const used = new Set(), sheets = [];
+  const num = t => { const x = String(t).replace(/\s+/g, ' ').trim(); if(!/^[-+−(]?\s*(LKR|Rs\.?|USD|EUR|\$|€)?\s*[-−]?[\d,]+(\.\d+)?\s*\)?\s*(%|LKR|Rs\.?)?$/i.test(x) || !/\d/.test(x)) return null;
+    const v = parseFloat(x.replace(/(LKR|Rs\.?|USD|EUR|\$|€|%|,|\s)/gi, '').replace(/[−(]/g, '-').replace(/\)/g, '')); return isFinite(v) ? v : null; };
+  const headingFor = t => { let el = t; for(let i = 0; i < 6 && el; i++){ let sib = el.previousElementSibling; while(sib){ const h = sib.matches('h1,h2,h3,h4,.rpt-title,.manage-title,.cmp-head,.r-title') ? sib : sib.querySelector('h1,h2,h3,h4,.rpt-title,.cmp-head'); if(h && h.innerText.trim()) return h.innerText.trim(); sib = sib.previousElementSibling; } el = el.parentElement; if(el === root) break; } return ''; };
+  [...root.querySelectorAll('table')].filter(t => !t.closest('.no-print') && !t.parentElement.closest('table')).forEach((t, i) => {
+    const trs = [...t.querySelectorAll('tr')].filter(tr => tr.offsetParent !== null || tr.getClientRects().length);
+    if(trs.length < 2) return;
+    const cellsOf = tr => [...tr.children].map(c => c.innerText.replace(/\s+/g, ' ').trim());
+    const headRow = t.querySelector('thead tr') || trs[0];
+    const head = cellsOf(headRow), body = trs.filter(tr => tr !== headRow && !tr.closest('thead'));
+    const w = Math.max(head.length, ...body.map(tr => tr.children.length));
+    while(head.length < w) head.push('');
+    const rows = body.map(tr => { const c = cellsOf(tr); while(c.length < w) c.push(''); return c.slice(0, w).map(x => { const v = num(x); return v === null ? x : v; }); }).filter(r => r.some(x => x !== ''));
+    if(!rows.length) return;
+    const name = headingFor(t) || ('Table ' + (i + 1));
+    sheets.push(stdSimpleSheet(name, subtitle || title, head, rows, used, !sheets.length));
+  });
+  if(!sheets.length) throw new Error('There is no table on screen to export.');
+  return STDX.build(sheets);
+}
+function stdAddXlsxButton(btnId, rootSel, title, afterId){
+  const anchor = document.getElementById(afterId || btnId); if(!anchor || anchor.dataset.xl) return;
+  anchor.dataset.xl = '1';
+  const b = document.createElement('button'); b.type = 'button'; b.className = anchor.className; b.textContent = '📊 Excel'; b.title = 'Download this report as a styled Excel file';
+  anchor.insertAdjacentElement('afterend', b);
+  b.addEventListener('click', () => {
+    const root = document.querySelector(rootSel);
+    try{ if(!root) throw new Error('Open the report first.'); saveBlob(title.replace(/[^\w\- ()]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '-' + todayISO() + '.xlsx', stdHtmlXlsx(root, title, title)); }
+    catch(e){ console.error(e); alert('Could not make the Excel file. ' + (e.message || '')); }
+  });
+}
+const STD_XL_BTNS = [['vrPrintBtn', '#vrReportWrap', 'Villa report'], ['coPrintBtn', '#coReportBody', 'Company report'], ['earnPrintBtn', '#earningsBody', 'Earnings report'], ['cmpPrint', '#cmpBody', 'Compare'],
+ ['drPrint', '#drBody', 'Day by day'], ['repPrintBtn', '#repReportBody', 'Reports'], ['attRptCsv', '#attRptBody', 'Attendance report']];
+let stdXlTimer = null;
+function stdXlSweep(){ STD_XL_BTNS.forEach(([id, sel, t]) => stdAddXlsxButton(id, sel, t)); }
+new MutationObserver(() => { clearTimeout(stdXlTimer); stdXlTimer = setTimeout(stdXlSweep, 150); }).observe(document.body, { childList:true, subtree:true });
+stdXlSweep();
 function stdDownloadXlsx(id){
   const spec = STD.spec[id]; if(!spec) return;
   try{
@@ -21502,6 +21563,15 @@ function restTableHTML(head, rows, tot, rowCls){
 function restWireExport(body, title, head, rows, tot, rowCls){
   const all = tot ? rows.concat([tot]) : rows;
   const p = body.querySelector('[data-print]'), c = body.querySelector('[data-csv]');
+  if(c && !body.querySelector('[data-xlsx]')){
+    c.insertAdjacentHTML('afterend', '<button class="r-btn" data-xlsx>📊 Excel</button>');
+    body.querySelector('[data-xlsx]').addEventListener('click', () => {
+      try{
+        const t = title.replace(' — ' + restInfo(REST.id).name, '');
+        saveBlob(title.replace(/[^\w\- ()]+/g, '').replace(/\s+/g, ' ').trim() + '.xlsx', stdSimpleXlsx(t, restInfo(REST.id).name + ' · amounts in Rs. (LKR)', head, rows, tot, ''));
+      }catch(e){ console.error(e); alert('Could not make the Excel file. ' + (e.message || '')); }
+    });
+  }
   if(c) c.addEventListener('click', () => {
     const q = v => { const s = typeof v === 'number' ? String(Math.round(v * 100) / 100) : csvSafe(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
     const csv = [head].concat(all).map(r => r.map(q).join(',')).join('\r\n');
@@ -21830,6 +21900,11 @@ function restLoyverseShow(lv, info){
       <div class="r-note">Loyverse payment types are counted as — <b>Cash:</b> ${nameLine('cash')} · <b>Card:</b> ${nameLine('card')} · <b>Transfer:</b> ${nameLine('transfer')}${names.other && names.other.length ? ` · <b style="color:#c92a2a">Not sorted:</b> ${nameLine('other')} (rename it in Loyverse to include "card" or "transfer")` : ''}.<br>
         Refunds in Loyverse are taken off the day they happened. Days follow Sri Lanka time.</div></div>
     <div id="lvRemoved"></div>`;
+  if(!document.getElementById('lvXlsx')){
+    const lr = document.getElementById('lvRemoved');
+    lr.insertAdjacentHTML('beforebegin', '<div class="r-toolbar no-print"><span class="sp"></span><button class="r-btn" id="lvXlsx">📊 Excel — Loyverse check</button></div>');
+    document.getElementById('lvXlsx').addEventListener('click', () => { try{ const root = lr.parentElement; saveBlob('loyverse-check-' + todayISO() + '.xlsx', stdHtmlXlsx(root, 'Loyverse check', info.name + ' · amounts in Rs. (LKR)')); }catch(e){ alert('Could not make the Excel file. ' + (e.message || '')); } });
+  }
   restLoyverseRemoved(lv, info);
   const btn = document.getElementById('lvCopy');
   if(btn) btn.addEventListener('click', () => restLoyverseCopy(toCopy, lv, info));
