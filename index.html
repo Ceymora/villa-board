@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.07-office-statement';
+const APP_VERSION = 'v2026.12.08-advance-statement-excel';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -14622,6 +14622,23 @@ function openStaffAdvanceStatement(name){
   document.getElementById('villaDetailBody').innerHTML = html;
   showDetailModal(true);
   wireSimpleAdvance(name);
+  const bodyEl = document.getElementById('villaDetailBody');
+  bodyEl.insertAdjacentHTML('afterbegin', '<div class="no-print" style="text-align:right; margin-bottom:8px;"><button type="button" class="rpt-quick" id="saXlsx">📊 Excel statement</button></div>');
+  document.getElementById('saXlsx').addEventListener('click', () => {
+    try{
+      const used = new Set(), sub = name + ' · amounts in LKR';
+      const cols = (a, b, c, d) => [{ k:'a', label:a }, { k:'b', label:b }, { k:'c', label:c }, { k:'d', label:d }];
+      const sheets = [
+        stdSimpleSheet('Summary', sub, ['Item', 'Amount (LKR)'], [
+          ['Given by bank transfer', w.givenBank || 0], ['Given as cash from a card', w.givenCash || 0], ['Total given', w.given || 0],
+          ['Less invoices submitted', -(w.spent || 0)], ['Less cash handed back', -(w.returned || 0)], ['Should still be holding', bal]], used, true),
+        stdSimpleSheet('Money given', sub, ['Date', 'Source', 'Note', 'Amount (LKR)'], advances.map(t => [t.date || '', src(t), t.note || '', t.amount]), used, false),
+        stdSimpleSheet('Invoices', sub, ['Invoice date', 'For', 'What', 'Invoice no.', 'Paid from', 'Amount (LKR)'], bills.map(t => [t.date || '', FOR_LABELS[t.for] || t.for || '', t.purpose || '', t.invoiceNo || '', src(t), t.amount]), used, false)
+      ];
+      if(backs.length) sheets.push(stdSimpleSheet('Cash returned', sub, ['Date', 'Note', 'Amount (LKR)'], backs.map(t => [t.date || '', t.note || '', t.amount]), used, false));
+      saveBlob('advance-statement-' + name.replace(/[^\w]+/g, '-').toLowerCase() + '-' + todayISO() + '.xlsx', STDX.build(sheets));
+    }catch(e){ console.error(e); alert('Could not make the Excel file. ' + (e.message || '')); }
+  });
 }
 
 // Where his bills usually go: his usual place, or the one on his card.
