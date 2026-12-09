@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.08-advance-statement-excel';
+const APP_VERSION = 'v2026.12.09-direct-cancel';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7833,7 +7833,7 @@ async function renderDirectBk(){
       <div class="r-muted" style="font-size:12px">Green = paid · yellow = pending · red = cancelled. Click a row to select it.${edit ? ' Double-click a row to edit it.' : ''}</div></div>
       <div class="dbtools"><input type="search" id="dbQ" placeholder="🔍 Search guest, ID, notes" value="${esc(DBK.q)}"><button type="button" class="dbp print" id="dbPrint">🖨️ Print report / PDF</button><button type="button" class="dbp csv" id="dbCsv">⬇ Excel / CSV</button></div></div>
     <div class="dbbar">
-      ${edit ? `<button type="button" class="dbp add big" id="dbAdd">＋ Add booking</button><button type="button" class="dbp edit big" id="dbEdit">✏️ Edit</button>${canDel ? '<button type="button" class="dbp del big" id="dbDel">🗑️ Delete</button>' : ''}` : ''}
+      ${edit ? `<button type="button" class="dbp add big" id="dbAdd">＋ Add booking</button><button type="button" class="dbp edit big" id="dbEdit">✏️ Edit</button><button type="button" class="dbp del big" id="dbCancel" title="The guest cancelled: frees the dates and records what was kept or refunded">❌ Cancel booking</button>${canDel ? '<button type="button" class="dbp del big" id="dbDel">🗑️ Delete</button>' : ''}` : ''}
       <span class="dbselinfo" id="dbSelInfo"></span>
       <label class="dbsortl">↕ Sort by <select id="dbSort">${Object.keys(DB_SORTS).map(k => `<option value="${k}" ${DBK.sort === k ? 'selected' : ''}>${esc(DB_SORTS[k])}</option>`).join('')}</select></label>
       ${(DBK.villa || DBK.status || DBK.q) ? '<button type="button" class="dbp clr" id="dbClearF">✖ Clear filters</button>' : ''}</div>
@@ -7852,6 +7852,7 @@ async function renderDirectBk(){
     box.querySelectorAll('[data-dbrow]').forEach(r => r.classList.toggle('sel', String(r.dataset.dbrow) === String(DBK.sel)));
     info.innerHTML = b ? 'Selected: <b>' + esc(b.fullName || b.guest || '') + '</b> · ' + esc(dbD(b.checkIn)) + ' → ' + esc(dbD(b.checkOut)) + ' · ' + esc(dbVillaName(b.villa)) : (edit ? 'Click a row to select it, then press Edit or Delete' : '');
     if(e) e.disabled = !b;
+    const cx = box.querySelector('#dbCancel'); if(cx){ cx.disabled = !b; cx.textContent = b && b.status === 'cancelled' ? '↩ Restore booking' : '❌ Cancel booking'; }
     if(d){ d.disabled = !b; const pr = b && !canDelete() && drReady ? drPending('villa_bookings', b.id) : null; d.textContent = pr ? '↩ Undo delete request' : (canDelete() ? '🗑️ Delete' : '🗑️ Ask Makky to delete'); }
   };
   box.querySelectorAll('[data-dbrow]').forEach(r => {
@@ -7862,6 +7863,7 @@ async function renderDirectBk(){
   if(edit){
     box.querySelector('#dbAdd').addEventListener('click', () => dbOpenForm(null));
     box.querySelector('#dbEdit').addEventListener('click', () => { const b = selRow(); if(b) dbOpenForm(b); });
+    const cxb = box.querySelector('#dbCancel'); if(cxb) cxb.addEventListener('click', () => { const b = selRow(); if(!b) return; if(b.status === 'cancelled') restoreBooking(b); else openCancelModal(b); });
     const dl = box.querySelector('#dbDel'); if(dl) dl.addEventListener('click', () => { const b = selRow(); if(b) dbDelete(b); });
   }
   box.querySelector('#dbSort').addEventListener('change', e => { DBK.sort = e.target.value; renderDirectBk(); });
