@@ -4666,7 +4666,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.17-calendar-halfdays';
+const APP_VERSION = 'v2026.12.17-hostaway-details';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7659,7 +7659,7 @@ function dbFormHtml(b){
 }
 function dbCloseForm(){ const m = document.getElementById('dbModal'); if(m) m.remove(); document.removeEventListener('keydown', dbEsc); }
 function dbEsc(e){ if(e.key === 'Escape') dbCloseForm(); }
-function dbOpenForm(existing){
+function dbOpenForm(existing, prefill){
   dbCloseForm();
   const m = document.createElement('div'); m.id = 'dbModal';
   m.innerHTML = `<div class="dbcard" role="dialog" aria-modal="true"><h3>${existing ? '✏️ Edit booking — ' + esc(existing.fullName || existing.guest || '') : '＋ Add a direct booking'}</h3>
@@ -7671,6 +7671,10 @@ function dbOpenForm(existing){
   m.querySelector('#dbfSave').addEventListener('click', () => dbSave('dbf', existing));
   m.querySelector('#dbfCancel').addEventListener('click', dbCloseForm);
   m.querySelector('#dbfClear').addEventListener('click', () => dbOpenForm(existing));
+  if(prefill && !existing){
+    const set = (id, v) => { const el = document.getElementById('dbf' + id); if(el && v){ el.value = v; el.dispatchEvent(new Event('input', { bubbles:true })); } };
+    set('Villa', prefill.villa); set('CI', prefill.ci); set('CO', prefill.co); set('Guest', prefill.guest);
+  }
   setTimeout(() => { const g = m.querySelector(existing ? '#dbfGuest' : '#dbfGuest'); if(g) g.focus(); }, 30);
 }
 function dbWireInputs(p, existing){
@@ -7911,42 +7915,169 @@ async function hwSync(byHand, feedId){
   }catch(e){ console.error(e); if(byHand) alert('Sync did not work: ' + (e.message || e) + '\n\nIf it is new: deploy the "ical-sync" function in Supabase first (file ical-sync-function.ts).'); }
   HW.busy = false; HW.lastAuto = Date.now(); await hwLoad(); renderHw(true);
 }
-const hwOverlap = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
+const hwOverlap = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;      // same-day check-out / check-in does NOT overlap
+const hwNorm = t => String(t || '').toLowerCase().replace(/[^a-z\u0600-\u06ff]+/g, ' ').trim();
+/* Hostaway names look like "Anatolii Mochalin (direct) - by Hostaway": split into name / channel. */
+function hwParse(sum){
+  const m = /^(.*?)\s*\(([^)]*)\)\s*(?:-\s*by\s+(.+))?$/.exec(sum || '');
+  return m ? { name:m[1].trim(), chan:m[2].trim(), by:(m[3] || '').trim() } : { name:(sum || '').trim(), chan:'', by:'' };
+}
+function hwSameGuest(feedName, b){
+  const a = hwNorm(feedName), g = hwNorm(b.fullName || b.guest || '');
+  if(!a || !g || a === 'reserved') return false;
+  return a === g || g.includes(a) || a.includes(g) || (a.split(' ')[0] === g.split(' ')[0] && a.split(' ')[0].length > 2);
+}
+const hwBName = b => b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
+const hwBKind = b => b.ownerStay ? 'Owner stay' : (b.type === 'airbnb' ? 'Airbnb booking' : 'Direct booking');
+const hwWho = e => { const p = hwParse(e.summary); return /^reserved$/i.test(p.name) || !p.name ? 'Reserved (the feed gives no guest name)' : p.name + (p.chan ? ' · ' + p.chan : ''); };
 /* The comparison: every reservation in the feeds against the bookings in the app, and the other way round. */
 function hwCompare(){
   const today = todayISO(), live = (allBookingsRaw || []).filter(b => b.status !== 'cancelled' && b.checkIn && b.checkOut);
   const active = HW.events.filter(e => e.state === 'active'), res = [], rev = [];
   const feedVillas = new Set(HW.feeds.map(f => f.villa));
-  const name = b => b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
-  const kind = b => b.ownerStay ? 'Owner stay' : (b.type === 'airbnb' ? 'Airbnb booking' : 'Direct booking');
   for(const e of active){
     if(e.is_block || (!HW.past && e.end_day < today)) continue;
+    const base = { e, villa:e.villa, ci:e.start_day, co:e.end_day, who:'Feed: ' + hwWho(e) };
+    const key = lv => lv + '|' + e.villa + '|' + e.start_day + '|' + e.end_day + '|' + e.uid;
     const cands = live.filter(b => b.villa === e.villa && hwOverlap(e.start_day, e.end_day, b.checkIn, b.checkOut));
     const exact = cands.find(b => b.checkIn === e.start_day && b.checkOut === e.end_day);
-    if(exact){ res.push({ lvl:'ok', e, b:exact, msg:'Matches ' + kind(exact) + ' — ' + name(exact) }); continue; }
-    if(!cands.length){ res.push({ lvl:'missing', e, msg:'Not in the app — no booking on these dates. Is a direct booking missing?' }); continue; }
+    if(exact){ res.push({ ...base, lvl:'ok', sub:'ok', b:exact, key:key('ok'), msg:'Matches ' + hwBKind(exact) + ' — ' + hwBName(exact) }); continue; }
+    if(!cands.length){
+      res.push({ ...base, lvl:'missing', sub:'missing', key:key('missing'), msg:'No booking in the app on these dates' }); continue;
+    }
+    const pn = hwParse(e.summary).name, same = cands.find(b => hwSameGuest(pn, b));
     const direct = cands.filter(b => b.type === 'direct');
-    if(direct.length) res.push({ lvl:'conflict', e, b:direct[0], msg:'CONFLICT — overlaps ' + kind(direct[0]) + ' ' + name(direct[0]) + ' (' + dbD(direct[0].checkIn) + ' → ' + dbD(direct[0].checkOut) + ')' + (direct.length > 1 ? ' and ' + (direct.length - 1) + ' more' : '') });
-    else res.push({ lvl:'differs', e, b:cands[0], msg:'Dates differ from ' + kind(cands[0]) + ' ' + name(cands[0]) + ' (' + dbD(cands[0].checkIn) + ' → ' + dbD(cands[0].checkOut) + ')' });
+    if(same) res.push({ ...base, lvl:'differs', sub:'sameguest', b:same, key:key('differs'), msg:'Same guest (' + hwBName(same) + '), different dates — app has ' + dbD(same.checkIn) + ' → ' + dbD(same.checkOut) });
+    else if(direct.length) res.push({ ...base, lvl:'conflict', sub:'double', b:direct[0], more:direct.slice(1), key:key('conflict'), msg:'Overlaps ' + hwBKind(direct[0]) + ' ' + hwBName(direct[0]) + ' (' + dbD(direct[0].checkIn) + ' → ' + dbD(direct[0].checkOut) + ')' + (direct.length > 1 ? ' and ' + (direct.length - 1) + ' more' : '') });
+    else res.push({ ...base, lvl:'differs', sub:'airbnbdiff', b:cands[0], key:key('differs'), msg:'Dates differ from ' + hwBKind(cands[0]) + ' ' + hwBName(cands[0]) + ' (' + dbD(cands[0].checkIn) + ' → ' + dbD(cands[0].checkOut) + ')' });
   }
   for(const b of live){
-    if(!feedVillas.has(b.villa) || b.checkOut < today && !HW.past) continue;
+    if(!feedVillas.has(b.villa) || (b.checkOut < today && !HW.past)) continue;
     if(b.type !== 'direct') continue;                              // Airbnb-type bookings come from Airbnb itself
-    const evs = active.filter(e => e.villa === b.villa);
-    const open = []; let d = b.checkIn;
+    const evs = active.filter(e => e.villa === b.villa), open = []; let d = b.checkIn;
     while(d < b.checkOut){ if(!evs.some(e => e.start_day <= d && d < e.end_day)) open.push(d); d = dbCalAdd(d, 1); }
-    if(open.length) rev.push({ lvl:'unblocked', b, msg:(open.length === b.nights || open.length === dbNights(b.checkIn, b.checkOut) ? 'Not blocked at all' : open.length + ' night(s) not blocked') + ' in Airbnb/Hostaway (' + open[0] + (open.length > 1 ? ' …' : '') + ') — risk of a double booking' + (b.status === 'provisional' ? ' · this is only a HOLD' : '') });
-    else rev.push({ lvl:'ok', b, msg:'Blocked in Airbnb/Hostaway' });
+    const base = { b, villa:b.villa, ci:b.checkIn, co:b.checkOut, who:'App: ' + hwBName(b), key:'unblocked|' + b.villa + '|' + b.checkIn + '|' + b.checkOut + '|' + b.id };
+    if(open.length){ const all = open.length === dbNights(b.checkIn, b.checkOut);
+      rev.push({ ...base, lvl:'unblocked', sub:'unblocked', open, all, msg:(all ? 'None of its nights are blocked' : open.length + ' night(s) not blocked') + ' in Airbnb/Hostaway — risk of a double booking' + (b.status === 'provisional' ? ' (this is only a HOLD)' : '') }); }
+    else rev.push({ ...base, lvl:'ok', sub:'ok', msg:'Blocked in Airbnb/Hostaway' });
   }
   return { res, rev };
 }
 const HW_LVL = { conflict:['🔴 Conflict', '#fdecec', '#c92a2a'], unblocked:['🟠 Not blocked', '#fff1e0', '#b35a00'], missing:['🟡 Not in app', '#fff8d9', '#8a6d00'], differs:['⚠️ Dates differ', '#fff1e0', '#b35a00'], ok:['✅ OK', '#e8f6ee', '#1f7a55'] };
+/* "Checked" items are hidden from the list. Kept in this browser only. */
+const hwChecked = () => { try{ return new Set(JSON.parse(localStorage.getItem('hwChecked') || '[]')); }catch(_e){ return new Set(); } };
+const hwSetChecked = set => { try{ localStorage.setItem('hwChecked', JSON.stringify([...set].slice(-500))); }catch(_e){} };
+/* What is wrong, where, why it probably happened and what to do — for one item. */
+function hwExplain(it){
+  const V = dbVillaName, e = it.e, b = it.b, vname = V(it.villa), nights = (x, y) => dbNights(x, y) + ' night' + (dbNights(x, y) === 1 ? '' : 's');
+  const range = (x, y) => dbD(x) + ' → ' + dbD(y) + ' (' + nights(x, y) + ')';
+  const feedLine = e ? `Airbnb/Hostaway feed: <b>${esc(hwWho(e))}</b>, ${esc(range(e.start_day, e.end_day))}` : '';
+  const appLine = b ? `This app: <b>${esc(hwBKind(b))} — ${esc(hwBName(b))}</b>, ${esc(range(b.checkIn, b.checkOut))}${b.status === 'provisional' ? ' · HOLD' : ''}` : '';
+  const out = { title:'', where:'', found:[], causes:[], steps:[], actions:[], short:'' };
+  if(it.sub === 'sameguest'){
+    const others = HW.events.filter(x => x.state === 'active' && !x.is_block && x.villa === it.villa && x !== e && hwOverlap(x.start_day, x.end_day, b.checkIn, b.checkOut));
+    const diffIn = e.start_day !== b.checkIn, diffOut = e.end_day !== b.checkOut;
+    out.title = 'Same guest, but the dates are different';
+    out.where = `${vname} › Direct Bookings row “${hwBName(b)}” (ID ${b.id || ''}) and the ${HW.feeds.find(f => f.id === e.feed_id)?.source || 'feed'} reservation.`;
+    out.found = [feedLine, appLine, `${diffIn ? 'Check-in differs. ' : ''}${diffOut ? 'Check-out differs by ' + Math.abs(dbNights(e.end_day, b.checkOut)) + ' day(s) (' + (e.end_day < b.checkOut ? 'the app runs longer than the feed' : 'the feed runs longer than the app') + '). ' : ''}`];
+    if(others.length) out.found.push('Because of this, the app booking also overlaps: ' + others.map(x => esc(hwWho(x)) + ' ' + esc(dbD(x.start_day)) + ' → ' + esc(dbD(x.end_day))).join('; ') + '. Those show as conflicts, but they will clear once these dates are fixed.');
+    out.causes = ['The guest changed or shortened the stay in Hostaway/Airbnb and the app was not updated.', 'The dates were typed wrongly when the booking was entered in the app.'];
+    out.steps = ['Confirm the real dates (Hostaway reservation, or ask the guest).', `If Hostaway is right: press “✏️ Edit the app booking” and change ${diffIn ? 'check-in to ' + dbD(e.start_day) : ''}${diffIn && diffOut ? ' and ' : ''}${diffOut ? 'check-out to ' + dbD(e.end_day) : ''}. Then check the rate total, advance and balance still look right.`, 'If the app is right: correct the reservation dates in Hostaway so both agree.', 'Press ↻ Sync now here — this line should turn ✅.'];
+    out.actions = [b.type === 'direct' ? ['edit', '✏️ Edit the app booking'] : ['show', '📒 Show it in Direct Bookings']];
+    out.short = `Same guest: feed ${dbD(e.start_day)}→${dbD(e.end_day)}, app ${dbD(b.checkIn)}→${dbD(b.checkOut)}. Confirm the real dates, then fix the wrong side.`;
+  } else if(it.sub === 'double'){
+    out.title = 'Two different guests on the same nights';
+    out.where = `${vname}: the feed reservation and the app booking “${hwBName(b)}” overlap.`;
+    const knock = HW.events.find(x => x.state === 'active' && !x.is_block && x.villa === it.villa && x !== e && hwSameGuest(hwParse(x.summary).name, b) && (x.start_day !== b.checkIn || x.end_day !== b.checkOut));
+    out.found = [feedLine, appLine, 'A check-out and a check-in on the same day is fine and is NOT counted — these really overlap by at least one night.'];
+    if(knock) out.found.push(`<b>Most likely a knock-on:</b> the feed has ${esc(hwBName(b))} on ${esc(dbD(knock.start_day))} → ${esc(dbD(knock.end_day))}, but the app has ${esc(dbD(b.checkIn))} → ${esc(dbD(b.checkOut))}. Fix that booking’s dates first (see the “Dates differ” line for ${esc(hwBName(b))}); this conflict should then disappear.`);
+    out.causes = ['A direct booking was entered in the app but not blocked in Hostaway, then the dates were sold on Airbnb or Hostaway.', 'One of the two has the wrong dates.', 'One of the two was cancelled but not removed on the other side.'];
+    out.steps = ['Find out which booking is real (the guest, Hostaway, Airbnb).', 'If the direct booking in the app was cancelled: select it in Direct Bookings and press ❌ Cancel booking.', 'If the feed reservation is wrong/cancelled: fix it in Hostaway or Airbnb.', 'If both are real: one guest must be moved to other dates or another villa — contact them first.', 'Press ↻ Sync now afterwards to confirm it clears.'];
+    out.actions = [['show', '📒 Show the app booking']];
+    out.short = `Different guests overlap: feed ${dbD(e.start_day)}→${dbD(e.end_day)} vs app ${hwBName(b)} ${dbD(b.checkIn)}→${dbD(b.checkOut)}. Decide which is real, cancel/fix the other.`;
+  } else if(it.sub === 'airbnbdiff'){
+    out.title = 'The Airbnb booking in the app has different dates';
+    out.where = `${vname}: Bookings Calendar → Airbnb booking “${hwBName(b)}” vs the feed reservation.`;
+    out.found = [feedLine, appLine];
+    out.causes = ['The guest changed the dates on Airbnb after the app last synced (the app’s own Airbnb sync runs when the Bookings Calendar is opened).', 'Hostaway’s feed holds a different reservation that merely touches these dates (for example a back-to-back stay).', 'Hostaway and Airbnb are out of step with each other for this villa.'];
+    out.steps = ['Open the Bookings Calendar and press ↻ Sync Airbnb, then come back and press ↻ Sync now here.', 'If it is still different: open the reservation on Airbnb to see the real dates.', 'Correct whichever side is wrong (the app’s Airbnb booking changes itself on the next Airbnb sync; Hostaway must be fixed in Hostaway).'];
+    out.actions = [['show', '📒 Show it in Direct Bookings']];
+    out.short = `Airbnb booking in app ${dbD(b.checkIn)}→${dbD(b.checkOut)} vs feed ${dbD(e.start_day)}→${dbD(e.end_day)}. Press ↻ Sync Airbnb in the calendar, then recheck.`;
+  } else if(it.sub === 'missing'){
+    const near = (allBookingsRaw || []).filter(x => x.villa === it.villa && x.status !== 'cancelled' && x.checkOut >= dbCalAdd(e.start_day, -60) && x.checkIn <= dbCalAdd(e.end_day, 60));
+    const link = (typeof AB_STATUS !== 'undefined' && Array.isArray(AB_STATUS)) ? AB_STATUS.find(x => x.villa === it.villa) : null;
+    const noName = /^reserved$/i.test(hwParse(e.summary).name) || !hwParse(e.summary).name;
+    out.title = 'In the feed, but there is no booking in the app';
+    out.where = `${vname}: the feed has a reservation on ${dbD(e.start_day)} → ${dbD(e.end_day)}, the app has nothing on those dates.`;
+    out.found = [feedLine, `The app has ${near.length} other booking(s) for ${vname} within 60 days of these dates.`, link ? (link.linked ? `The app’s own Airbnb calendar link for ${vname} is set (last sync: ${link.last_sync_at ? abAgo(link.last_sync_at) : 'never'}${link.last_ok === false ? ' — it FAILED: ' + (link.last_result || '') : ''}).` : `The app’s own Airbnb calendar link for ${vname} is NOT set — Airbnb bookings for this villa never come in by themselves.`) : ''];
+    out.causes = noName ? ['“Reserved” with no name is normally an Airbnb or booking-site reservation that Hostaway only blocks. The app should have it as an Airbnb booking — if this villa’s Airbnb link is missing or failing, it never arrived.', 'It could also be a direct booking made in Hostaway that was not entered in the app.', 'The link you pasted may belong to a different villa (check the villa chosen next to the link).'] : ['A booking taken in Hostaway/Airbnb that was never entered in the app.', 'The link you pasted may belong to a different villa.'];
+    out.steps = noName ? ['Check Invoices & Setup → Airbnb calendars: this villa needs its Airbnb link, and its last sync should say OK. Then press ↻ Sync Airbnb in the Bookings Calendar.', 'If it is still missing, open it in Hostaway to see whether it is Airbnb or direct.', 'If it is direct: press ➕ Add as direct booking, fill in the guest, rate and advance.', 'If every line for this villa is “not in app”, the link is probably on the wrong villa — remove it under ⚙️ Calendar links and add it again with the right villa.'] : ['Press ➕ Add as direct booking (dates and name are filled in), then add rate and advance.', 'If every line for this villa is “not in app”, the link is probably on the wrong villa — check ⚙️ Calendar links.'];
+    out.actions = [['add', '➕ Add as direct booking']];
+    out.short = `Feed has ${hwWho(e)} ${dbD(e.start_day)}→${dbD(e.end_day)}, the app has nothing. Add it as a booking, or check this villa's Airbnb link / the villa chosen for the feed.`;
+  } else if(it.sub === 'unblocked'){
+    out.title = 'Your direct booking is not blocked in Airbnb/Hostaway';
+    out.where = `${vname}: Direct Bookings row “${hwBName(b)}” (ID ${b.id || ''}).`;
+    out.found = [appLine, it.all ? 'None of these nights is blocked in the feed for this villa.' : `${it.open.length} night(s) are not blocked: ${it.open.slice(0, 6).map(dbD).join(', ')}${it.open.length > 6 ? ' …' : ''}.`];
+    out.causes = ['The direct booking was entered in the app but never added to Hostaway.', 'It was added in Hostaway with other dates.', 'The feed for this villa has not synced yet.'];
+    out.steps = ['Press ↻ Sync now and see whether it clears.', 'In Hostaway, create a reservation or owner block for this villa on exactly these dates so Airbnb cannot sell them.', 'If the booking was cancelled, select it in Direct Bookings and press ❌ Cancel booking.', 'Press ↻ Sync now again — it should turn ✅.'];
+    out.actions = [['show', '📒 Show it in Direct Bookings']];
+    out.short = `${hwBName(b)} ${dbD(b.checkIn)}→${dbD(b.checkOut)} is not blocked in Hostaway/Airbnb. Block these dates in Hostaway, then Sync now.`;
+  }
+  return out;
+}
+function hwExplainChange(c){
+  const V = dbVillaName, name = c.summary || 'a reservation', lines = [];
+  const rng = (x, y) => dbD(x) + ' → ' + dbD(y);
+  const hits = (allBookingsRaw || []).filter(b => b.villa === c.villa && b.status !== 'cancelled' && hwOverlap(c.new_start || c.old_start, c.new_end || c.old_end, b.checkIn, b.checkOut));
+  const out = { title:'', where:V(c.villa) + ' · seen in the feed at ' + String(c.at).slice(0, 16).replace('T', ' '), found:[], causes:[], steps:[], actions:[] };
+  if(c.kind === 'new'){ out.title = 'A new reservation appeared in the feed'; out.found = [`${name}: ${rng(c.new_start, c.new_end)}`];
+    out.causes = ['A guest booked (Airbnb/Hostaway/direct) after the last sync.']; out.steps = hits.length ? ['The app already has a booking on these dates (' + hits.map(hwBName).join(', ') + ') — check it is the same stay in the list above.'] : ['The app has no booking on these dates. If it is a direct booking, add it in Direct Bookings; if it is Airbnb, press ↻ Sync Airbnb in the Bookings Calendar.']; }
+  else if(c.kind === 'moved'){ out.title = 'The dates of a reservation changed in the feed'; out.found = [`${name}: was ${rng(c.old_start, c.old_end)}, now ${rng(c.new_start, c.new_end)}`];
+    out.causes = ['The guest or you changed the dates in Hostaway/Airbnb.']; out.steps = ['Edit the matching booking in the app to the new dates' + (hits.length ? ' (' + hits.map(hwBName).join(', ') + ')' : ' (none found — it may not be in the app yet)') + '.', 'Then press ↻ Sync now — the “What needs your attention” list should be clear for it.']; }
+  else if(c.kind === 'removed'){ out.title = 'A reservation disappeared from the feed'; out.found = [`${name}: ${rng(c.old_start, c.old_end)}`];
+    out.causes = ['It was cancelled in Hostaway/Airbnb.', 'It was moved to other dates (then a “new” line appears at the same time).', 'Hostaway changed its internal id for the same stay (the sync now matches by dates, so this should stop).'];
+    out.steps = hits.length ? ['The app still has ' + hits.map(b => hwBName(b) + ' ' + dbD(b.checkIn) + '→' + dbD(b.checkOut)).join(', ') + '. If the guest cancelled, select it in Direct Bookings and press ❌ Cancel booking (record what was kept or refunded).'] : ['The app has no booking on these dates, so nothing to change.']; }
+  else { out.title = 'A reservation is back in the feed'; out.found = [`${name}: ${rng(c.new_start, c.new_end)}`]; out.causes = ['It had been removed, then reappeared (cancellation undone, or a temporary feed glitch).']; out.steps = ['Check the app still has the booking, and restore it if you cancelled it (↩ Restore booking).']; }
+  return out;
+}
+function hwShowDetail(ex, it){
+  document.getElementById('hwModal')?.remove();
+  const m = document.createElement('div'); m.id = 'hwModal';
+  m.style.cssText = 'position:fixed;inset:0;background:rgba(20,24,35,.55);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:30px 12px;overflow:auto';
+  const li = a => a.filter(Boolean).map(x => `<li>${x}</li>`).join('');
+  const checked = it && hwChecked().has(it.key);
+  m.innerHTML = `<div style="background:#fff;border-radius:14px;max-width:720px;width:100%;padding:20px 22px;box-shadow:0 20px 60px rgba(0,0,0,.35)">
+    <h3 style="margin:0 0 4px">${esc(ex.title)}</h3><div class="r-muted" style="font-size:12px;margin-bottom:12px">📍 ${ex.where.includes('<') ? ex.where : esc(ex.where)}</div>
+    <h4 style="margin:10px 0 4px">What I found</h4><ul style="margin:0 0 8px 18px;padding:0;line-height:1.5">${li(ex.found)}</ul>
+    <h4 style="margin:10px 0 4px">Why it probably happened</h4><ul style="margin:0 0 8px 18px;padding:0;line-height:1.5">${li(ex.causes.map(esc))}</ul>
+    <h4 style="margin:10px 0 4px">What to do</h4><ol style="margin:0 0 12px 18px;padding:0;line-height:1.5">${li(ex.steps.map(esc))}</ol>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+      ${(ex.actions || []).map(a => `<button type="button" class="dbp add" data-hwact="${a[0]}">${esc(a[1])}</button>`).join('')}
+      ${it ? `<button type="button" class="dbp clr" data-hwact="check">${checked ? '↩ Un-check' : '✔ Mark as checked (hide)'}</button>` : ''}
+      <button type="button" class="dbp clr" data-hwact="close">Close</button></div></div>`;
+  document.body.appendChild(m);
+  m.addEventListener('click', ev => {
+    const act = ev.target.closest('[data-hwact]')?.dataset.hwact;
+    if(!act && ev.target !== m) return;
+    if(!act || act === 'close'){ m.remove(); return; }
+    if(act === 'check'){ const set = hwChecked(); if(set.has(it.key)) set.delete(it.key); else set.add(it.key); hwSetChecked(set); m.remove(); renderHw(true); return; }
+    m.remove();
+    if(act === 'show' || act === 'edit' || act === 'add'){
+      const b = it.b, who = b ? (b.fullName || b.guest || '') : hwParse(it.e.summary).name;
+      DBK.villa = it.villa; DBK.q = act === 'add' ? '' : (who || ''); DBK.status = '';
+      enterDirect('direct');
+      setTimeout(() => {
+        if(act === 'edit' && b) dbOpenForm(b);
+        if(act === 'add') dbOpenForm(null, { villa:it.villa, ci:it.e.start_day, co:it.e.end_day, guest:(/^reserved$/i.test(hwParse(it.e.summary).name) ? '' : hwParse(it.e.summary).name) });
+      }, 250);
+    }
+  });
+}
 function hwExcel(cmp){
   const used = new Set(), V = id => dbVillaName(id), sub = 'Airbnb / Hostaway check · ' + dbD(todayISO());
-  const issues = [...cmp.res.filter(r => r.lvl !== 'ok').map(r => [HW_LVL[r.lvl][0].replace(/^[^A-Za-z]+/, ''), V(r.e.villa), 'Feed: ' + (r.e.summary || ''), dbD(r.e.start_day), dbD(r.e.end_day), r.msg]),
-    ...cmp.rev.filter(r => r.lvl !== 'ok').map(r => [HW_LVL[r.lvl][0].replace(/^[^A-Za-z]+/, ''), V(r.b.villa), 'App: ' + (r.b.fullName || r.b.guest || ''), dbD(r.b.checkIn), dbD(r.b.checkOut), r.msg])];
+  const issues = [...cmp.res, ...cmp.rev].filter(r => r.lvl !== 'ok').map(r => [HW_LVL[r.lvl][0].replace(/^[^A-Za-z]+/, ''), V(r.villa), r.who, dbD(r.ci), dbD(r.co), r.msg, hwExplain(r).short]);
   const sheets = [
-    stdSimpleSheet('Issues', sub, ['Type', 'Villa', 'Who', 'Check-in', 'Check-out', 'What to check'], issues, used, true),
+    stdSimpleSheet('Issues', sub, ['Type', 'Villa', 'Who', 'Check-in', 'Check-out', 'What is wrong', 'What to do'], issues, used, true),
     stdSimpleSheet('Feed reservations', sub, ['Villa', 'Source', 'Guest / summary', 'Check-in', 'Check-out', 'Nights', 'State', 'First seen'], HW.events.filter(e => !e.is_block).map(e => [V(e.villa), (HW.feeds.find(f => f.id === e.feed_id) || {}).source || '', e.summary || '', dbD(e.start_day), dbD(e.end_day), dbNights(e.start_day, e.end_day), e.state, String(e.first_seen || '').slice(0, 10)]), used, false),
     stdSimpleSheet('Changes', sub, ['When', 'Villa', 'Change', 'Guest / summary', 'Was', 'Now'], HW.changes.map(c => [String(c.at).slice(0, 16).replace('T', ' '), V(c.villa), c.kind, c.summary || '', c.old_start ? dbD(c.old_start) + ' → ' + dbD(c.old_end) : '', c.new_start ? dbD(c.new_start) + ' → ' + dbD(c.new_end) : '']), used, false),
   ];
@@ -7961,12 +8092,14 @@ async function renderHw(keepScroll){
   const today = todayISO(), cmp = hwCompare(), V = dbVillaName, agoOf = iso => iso ? abAgo(iso) : 'never';
   const bad = cmp.res.filter(r => r.lvl === 'conflict'), unbl = cmp.rev.filter(r => r.lvl === 'unblocked'), miss = cmp.res.filter(r => r.lvl === 'missing'), diff = cmp.res.filter(r => r.lvl === 'differs'), ok = cmp.res.filter(r => r.lvl === 'ok').length + cmp.rev.filter(r => r.lvl === 'ok').length;
   const recent = HW.changes.filter(c => Date.now() - Date.parse(c.at) < 14 * 864e5);
-  const row = (r, side) => {
-    const L = HW_LVL[r.lvl], who = side === 'e' ? (r.e.summary || '(no name)') : (r.b.fullName || r.b.guest || ''), vi = side === 'e' ? r.e.villa : r.b.villa;
-    const ci = side === 'e' ? r.e.start_day : r.b.checkIn, co = side === 'e' ? r.e.end_day : r.b.checkOut;
-    return `<tr style="background:${L[1]}"><td><b style="color:${L[2]}">${L[0]}</b></td><td>${esc(V(vi))}</td><td>${side === 'e' ? 'Feed' : 'App'}: ${esc(who)}</td><td>${esc(dbD(ci))}</td><td>${esc(dbD(co))}</td><td>${esc(r.msg)}</td></tr>`;
+  const chk = hwChecked(), showChk = !!HW.showChecked;
+  const all = [...bad, ...unbl, ...diff, ...miss], hidden = all.filter(r => chk.has(r.key)).length;
+  HW.items = all.filter(r => showChk || !chk.has(r.key));
+  const row = (r, i) => {
+    const L = HW_LVL[r.lvl];
+    return `<tr data-hwi="${i}" style="background:${L[1]};cursor:pointer${chk.has(r.key) ? ';opacity:.5' : ''}" title="Click for details and what to do"><td><b style="color:${L[2]}">${L[0]}</b></td><td>${esc(V(r.villa))}</td><td>${esc(r.who)}</td><td>${esc(dbD(r.ci))}</td><td>${esc(dbD(r.co))}</td><td>${esc(r.msg)} <span style="color:#1c4fa8;white-space:nowrap">· click for details ›</span></td></tr>`;
   };
-  const issues = [...bad.map(r => row(r, 'e')), ...unbl.map(r => row(r, 'b')), ...diff.map(r => row(r, 'e')), ...miss.map(r => row(r, 'e'))];
+  const issues = HW.items.map(row);
   const evs = HW.events.filter(e => (!HW.villa || e.villa === HW.villa) && (HW.past || e.end_day >= today) && (!HW.q || (e.summary + ' ' + e.description).toLowerCase().includes(HW.q.toLowerCase())));
   const pill = (n, label, c) => `<div style="flex:1;min-width:110px;border:1px solid #d5dae3;border-radius:8px;padding:8px 12px;background:#fff"><span style="display:block;font-size:10px;color:#6b7385;text-transform:uppercase">${label}</span><b style="font-size:20px;color:${n ? c : '#1f7a55'}">${n}</b></div>`;
   const villaOpts = (VILLAS && VILLAS.length ? VILLAS : CAL_VILLAS).map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('');
@@ -7983,17 +8116,20 @@ async function renderHw(keepScroll){
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:end"><label>Villa<br><select id="hwFVilla">${villaOpts}</select></label><label>Source<br><select id="hwFSrc"><option value="hostaway">Hostaway</option><option value="airbnb">Airbnb</option><option value="other">Other</option></select></label>
         <label style="flex:1;min-width:260px">iCal link<br><input id="hwFUrl" type="url" placeholder="https://…" style="width:100%"></label><button type="button" class="dbp add" id="hwFAdd">＋ Add link</button></div>
       <div class="field-hint" style="margin-top:6px">Links are visible only to Makky. A villa can have more than one link (for example Hostaway and Airbnb).</div></details>
-    <h4 style="margin:14px 0 6px">⚠️ What needs your attention</h4>
+    <h4 style="margin:14px 0 6px">⚠️ What needs your attention <small style="font-weight:400;color:#6b7385">— click any line to see exactly what is wrong and what to do${hidden || showChk ? ' · ' : ''}${hidden || showChk ? `<label><input type="checkbox" id="hwShowChk" ${showChk ? 'checked' : ''}> show ${hidden} checked item(s)</label>` : ''}</small></h4>
     <div class="dbwrap"><table class="dbx"><thead><tr><th>Type</th><th>Villa</th><th>Who</th><th>Check-in</th><th>Check-out</th><th>What to check</th></tr></thead><tbody>
       ${issues.join('') || `<tr><td colspan="6" class="r-muted" style="padding:14px;text-align:center">${HW.feeds.length ? '✅ Nothing to check — everything in the feeds matches the app.' : 'Add a calendar link above to start.'}</td></tr>`}</tbody></table></div>
-    <h4 style="margin:14px 0 6px">🕘 Changes seen in the feeds</h4>
+    <h4 style="margin:14px 0 6px">🕘 Changes seen in the feeds <small style="font-weight:400;color:#6b7385">— click a line to see what it means</small></h4>
     <div class="dbwrap"><table class="dbx"><thead><tr><th>When</th><th>Villa</th><th>Change</th><th>Guest / summary</th><th>Was</th><th>Now</th></tr></thead><tbody>
-      ${HW.changes.slice(0, 60).map(c => `<tr><td>${esc(String(c.at).slice(0, 16).replace('T', ' '))}</td><td>${esc(V(c.villa))}</td><td><b>${{ new:'🆕 New', moved:'↔️ Dates changed', removed:'❌ Removed / cancelled', back:'↩ Back' }[c.kind]}</b></td><td>${esc(c.summary || '')}</td><td>${c.old_start ? esc(dbD(c.old_start) + ' → ' + dbD(c.old_end)) : ''}</td><td>${c.new_start ? esc(dbD(c.new_start) + ' → ' + dbD(c.new_end)) : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="r-muted" style="padding:14px;text-align:center">No changes seen yet (the first sync only records what is already there).</td></tr>'}</tbody></table></div>
+      ${HW.changes.slice(0, 60).map((c, ci) => `<tr data-hwc="${ci}" style="cursor:pointer" title="Click for details"><td>${esc(String(c.at).slice(0, 16).replace('T', ' '))}</td><td>${esc(V(c.villa))}</td><td><b>${{ new:'🆕 New', moved:'↔️ Dates changed', removed:'❌ Removed / cancelled', back:'↩ Back' }[c.kind]}</b></td><td>${esc(c.summary || '')}</td><td>${c.old_start ? esc(dbD(c.old_start) + ' → ' + dbD(c.old_end)) : ''}</td><td>${c.new_start ? esc(dbD(c.new_start) + ' → ' + dbD(c.new_end)) : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="r-muted" style="padding:14px;text-align:center">No changes seen yet (the first sync only records what is already there).</td></tr>'}</tbody></table></div>
     <h4 style="margin:14px 0 6px">📋 Everything in the feeds</h4>
     <div class="dbchips" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px"><select id="hwVilla"><option value="">All villas</option>${villaOpts}</select><input type="search" id="hwQ" placeholder="🔍 Search guest" value="${esc(HW.q)}"><label><input type="checkbox" id="hwPast" ${HW.past ? 'checked' : ''}> include past stays</label></div>
     <div class="dbwrap"><table class="dbx"><thead><tr><th>Villa</th><th>Source</th><th>Guest / summary</th><th>Check-in</th><th>Check-out</th><th>Nights</th><th>State</th><th>First seen</th></tr></thead><tbody>
-      ${evs.map(e => `<tr${e.state === 'removed' ? ' style="opacity:.55;text-decoration:line-through"' : ''}><td>${esc(V(e.villa))}</td><td>${esc((HW.feeds.find(f => f.id === e.feed_id) || {}).source || '')}</td><td>${esc(e.summary || '')}${e.is_block ? ' <small>(blocked days)</small>' : ''}${e.description ? `<br><small class="r-muted">${esc(e.description.slice(0, 160))}</small>` : ''}</td><td>${esc(dbD(e.start_day))}</td><td>${esc(dbD(e.end_day))}</td><td class="n">${dbNights(e.start_day, e.end_day) || ''}</td><td>${e.state === 'removed' ? 'removed' : 'active'}</td><td>${esc(String(e.first_seen || '').slice(0, 10))}</td></tr>`).join('') || '<tr><td colspan="8" class="r-muted" style="padding:14px;text-align:center">Nothing loaded yet.</td></tr>'}</tbody></table></div>`;
+      ${evs.map(e => `<tr${e.state === 'removed' ? ' style="opacity:.55;text-decoration:line-through"' : ''}><td>${esc(V(e.villa))}</td><td>${esc((HW.feeds.find(f => f.id === e.feed_id) || {}).source || '')}</td><td>${esc(e.is_block ? (e.summary || '') : hwWho(e))}${e.is_block ? ' <small>(blocked days)</small>' : ''}${e.description ? `<br><small class="r-muted">${esc(e.description.slice(0, 160))}</small>` : ''}</td><td>${esc(dbD(e.start_day))}</td><td>${esc(dbD(e.end_day))}</td><td class="n">${dbNights(e.start_day, e.end_day) || ''}</td><td>${e.state === 'removed' ? 'removed' : 'active'}</td><td>${esc(String(e.first_seen || '').slice(0, 10))}</td></tr>`).join('') || '<tr><td colspan="8" class="r-muted" style="padding:14px;text-align:center">Nothing loaded yet.</td></tr>'}</tbody></table></div>`;
   box.querySelector('#hwVilla').value = HW.villa;
+  box.querySelectorAll('[data-hwi]').forEach(tr => tr.addEventListener('click', () => { const it = HW.items[+tr.dataset.hwi]; hwShowDetail(hwExplain(it), it); }));
+  box.querySelectorAll('[data-hwc]').forEach(tr => tr.addEventListener('click', () => hwShowDetail(hwExplainChange(HW.changes[+tr.dataset.hwc]), null)));
+  const sc = box.querySelector('#hwShowChk'); if(sc) sc.addEventListener('change', e => { HW.showChecked = e.target.checked; renderHw(true); });
   box.querySelector('#hwSync').addEventListener('click', () => hwSync(true));
   box.querySelector('#hwXlsx').addEventListener('click', () => { try{ hwExcel(cmp); }catch(e){ alert('Could not make the Excel file. ' + (e.message || '')); } });
   box.querySelector('#hwPrint').addEventListener('click', () => window.print());
