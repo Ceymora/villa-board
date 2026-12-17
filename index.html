@@ -246,6 +246,7 @@
   body.in-direct .frame{ max-width:1760px; }
   body.in-direct #board > h1, body.in-direct #board > .sub, body.in-direct #board > .maintabs{ display:none !important; }
   .area-switch button.on[data-area="direct"]{ background:#8a4b12; border-color:#8a4b12; }
+  .area-switch button.on[data-area="hostaway"]{ background:#1c4fa8; border-color:#1c4fa8; }
   .dbchips{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
   .dbsep{ width:1px; height:24px; background:#cfd6e3; margin:0 4px; }
   .dbchip{ height:34px; padding:0 14px; border-radius:999px; border:1.5px solid #cfd6e3; background:#fff; font-weight:600; font-size:13px; cursor:pointer; font-family:inherit; }
@@ -2139,7 +2140,7 @@
     </div>
 
     <!-- ===================== USERS PANEL (admin only) ===================== -->
-    <div id="directPanel" style="display:none"><div id="directBkView"></div></div>
+    <div id="directPanel" style="display:none"><div id="directBkView"></div><div id="hwView" style="display:none"></div></div>
 
     <div id="restPanel" style="display:none">
       <aside class="rest-side">
@@ -4665,7 +4666,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.17-owner-stay';
+const APP_VERSION = 'v2026.12.17-hostaway-own-area';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7874,6 +7875,146 @@ function dbCalHtml(){
     + (villas.length ? g : '<div class="r-muted">No villas.</div>') + '<div class="dbcalkey">A bar covers the nights the guest stays (check-out morning is free). Striped = hold, not paid yet · dashed = Airbnb · hover a bar for the dates.</div></div>';
 }
 
+/* =====================================================================
+   AIRBNB / HOSTAWAY TAB — each villa's iCal link(s) are loaded by the "ical-sync" function and
+   compared with the bookings in this app. It only REPORTS; it never changes a booking.
+   ===================================================================== */
+const HW = { feeds:[], events:[], changes:[], err:'', busy:false, loaded:false, past:false, villa:'', q:'', lastAuto:0 };
+function hwShowTab(){
+  const hw = DBK.area === 'hw' && isAdmin();
+  document.getElementById('directBkView').style.display = hw ? 'none' : '';
+  document.getElementById('hwView').style.display = hw ? '' : 'none';
+  if(hw) renderHw(); else renderDirectBk();
+}
+async function hwLoad(){
+  HW.err = '';
+  try{
+    const [f, e, c] = await Promise.all([
+      sb.from('ical_feeds').select('*').order('villa'),
+      sb.from('ical_events').select('*').order('start_day').limit(5000),
+      sb.from('ical_changes').select('*').order('at', { ascending:false }).limit(300),
+    ]);
+    const bad = f.error || e.error || c.error;
+    if(bad) throw bad;
+    HW.feeds = f.data || []; HW.events = e.data || []; HW.changes = c.data || []; HW.loaded = true;
+  }catch(err){
+    HW.loaded = false;
+    HW.err = /ical_|relation|does not exist|schema cache/i.test(err.message || '') ? 'Run 74-supabase-hostaway-ical.sql in Supabase first, then reload.' : ('Could not load: ' + (err.message || err));
+  }
+}
+async function hwSync(byHand, feedId){
+  if(HW.busy) return; HW.busy = true; renderHw(true);
+  try{
+    const { data, error } = await sb.functions.invoke('ical-sync', { body:{ force:!!byHand, feed:feedId || null } });
+    if(error) throw error; if(data && data.error) throw new Error(data.error);
+  }catch(e){ console.error(e); if(byHand) alert('Sync did not work: ' + (e.message || e) + '\n\nIf it is new: deploy the "ical-sync" function in Supabase first (file ical-sync-function.ts).'); }
+  HW.busy = false; HW.lastAuto = Date.now(); await hwLoad(); renderHw(true);
+}
+const hwOverlap = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
+/* The comparison: every reservation in the feeds against the bookings in the app, and the other way round. */
+function hwCompare(){
+  const today = todayISO(), live = (allBookingsRaw || []).filter(b => b.status !== 'cancelled' && b.checkIn && b.checkOut);
+  const active = HW.events.filter(e => e.state === 'active'), res = [], rev = [];
+  const feedVillas = new Set(HW.feeds.map(f => f.villa));
+  const name = b => b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
+  const kind = b => b.ownerStay ? 'Owner stay' : (b.type === 'airbnb' ? 'Airbnb booking' : 'Direct booking');
+  for(const e of active){
+    if(e.is_block || (!HW.past && e.end_day < today)) continue;
+    const cands = live.filter(b => b.villa === e.villa && hwOverlap(e.start_day, e.end_day, b.checkIn, b.checkOut));
+    const exact = cands.find(b => b.checkIn === e.start_day && b.checkOut === e.end_day);
+    if(exact){ res.push({ lvl:'ok', e, b:exact, msg:'Matches ' + kind(exact) + ' — ' + name(exact) }); continue; }
+    if(!cands.length){ res.push({ lvl:'missing', e, msg:'Not in the app — no booking on these dates. Is a direct booking missing?' }); continue; }
+    const direct = cands.filter(b => b.type === 'direct');
+    if(direct.length) res.push({ lvl:'conflict', e, b:direct[0], msg:'CONFLICT — overlaps ' + kind(direct[0]) + ' ' + name(direct[0]) + ' (' + dbD(direct[0].checkIn) + ' → ' + dbD(direct[0].checkOut) + ')' + (direct.length > 1 ? ' and ' + (direct.length - 1) + ' more' : '') });
+    else res.push({ lvl:'differs', e, b:cands[0], msg:'Dates differ from ' + kind(cands[0]) + ' ' + name(cands[0]) + ' (' + dbD(cands[0].checkIn) + ' → ' + dbD(cands[0].checkOut) + ')' });
+  }
+  for(const b of live){
+    if(!feedVillas.has(b.villa) || b.checkOut < today && !HW.past) continue;
+    if(b.type !== 'direct') continue;                              // Airbnb-type bookings come from Airbnb itself
+    const evs = active.filter(e => e.villa === b.villa);
+    const open = []; let d = b.checkIn;
+    while(d < b.checkOut){ if(!evs.some(e => e.start_day <= d && d < e.end_day)) open.push(d); d = dbCalAdd(d, 1); }
+    if(open.length) rev.push({ lvl:'unblocked', b, msg:(open.length === b.nights || open.length === dbNights(b.checkIn, b.checkOut) ? 'Not blocked at all' : open.length + ' night(s) not blocked') + ' in Airbnb/Hostaway (' + open[0] + (open.length > 1 ? ' …' : '') + ') — risk of a double booking' + (b.status === 'provisional' ? ' · this is only a HOLD' : '') });
+    else rev.push({ lvl:'ok', b, msg:'Blocked in Airbnb/Hostaway' });
+  }
+  return { res, rev };
+}
+const HW_LVL = { conflict:['🔴 Conflict', '#fdecec', '#c92a2a'], unblocked:['🟠 Not blocked', '#fff1e0', '#b35a00'], missing:['🟡 Not in app', '#fff8d9', '#8a6d00'], differs:['⚠️ Dates differ', '#fff1e0', '#b35a00'], ok:['✅ OK', '#e8f6ee', '#1f7a55'] };
+function hwExcel(cmp){
+  const used = new Set(), V = id => dbVillaName(id), sub = 'Airbnb / Hostaway check · ' + dbD(todayISO());
+  const issues = [...cmp.res.filter(r => r.lvl !== 'ok').map(r => [HW_LVL[r.lvl][0].replace(/^[^A-Za-z]+/, ''), V(r.e.villa), 'Feed: ' + (r.e.summary || ''), dbD(r.e.start_day), dbD(r.e.end_day), r.msg]),
+    ...cmp.rev.filter(r => r.lvl !== 'ok').map(r => [HW_LVL[r.lvl][0].replace(/^[^A-Za-z]+/, ''), V(r.b.villa), 'App: ' + (r.b.fullName || r.b.guest || ''), dbD(r.b.checkIn), dbD(r.b.checkOut), r.msg])];
+  const sheets = [
+    stdSimpleSheet('Issues', sub, ['Type', 'Villa', 'Who', 'Check-in', 'Check-out', 'What to check'], issues, used, true),
+    stdSimpleSheet('Feed reservations', sub, ['Villa', 'Source', 'Guest / summary', 'Check-in', 'Check-out', 'Nights', 'State', 'First seen'], HW.events.filter(e => !e.is_block).map(e => [V(e.villa), (HW.feeds.find(f => f.id === e.feed_id) || {}).source || '', e.summary || '', dbD(e.start_day), dbD(e.end_day), dbNights(e.start_day, e.end_day), e.state, String(e.first_seen || '').slice(0, 10)]), used, false),
+    stdSimpleSheet('Changes', sub, ['When', 'Villa', 'Change', 'Guest / summary', 'Was', 'Now'], HW.changes.map(c => [String(c.at).slice(0, 16).replace('T', ' '), V(c.villa), c.kind, c.summary || '', c.old_start ? dbD(c.old_start) + ' → ' + dbD(c.old_end) : '', c.new_start ? dbD(c.new_start) + ' → ' + dbD(c.new_end) : '']), used, false),
+  ];
+  saveBlob('airbnb-hostaway-check-' + todayISO() + '.xlsx', STDX.build(sheets));
+}
+async function renderHw(keepScroll){
+  const box = document.getElementById('hwView'); if(!box) return;
+  if(!isAdmin()){ box.innerHTML = '<div class="r-box" style="padding:18px">Only Makky can open this tab.</div>'; return; }
+  if(!HW.loaded && !HW.err){ box.innerHTML = '<div class="r-muted" style="padding:18px">Loading…</div>'; await hwLoad(); }
+  if(HW.err){ box.innerHTML = `<div class="r-box" style="padding:18px"><h3>🔗 Airbnb / Hostaway</h3><p>${esc(HW.err)}</p></div>`; return; }
+  if(!keepScroll && HW.feeds.length && Date.now() - HW.lastAuto > 30 * 60 * 1000){ HW.lastAuto = Date.now(); hwSync(false); }
+  const today = todayISO(), cmp = hwCompare(), V = dbVillaName, agoOf = iso => iso ? abAgo(iso) : 'never';
+  const bad = cmp.res.filter(r => r.lvl === 'conflict'), unbl = cmp.rev.filter(r => r.lvl === 'unblocked'), miss = cmp.res.filter(r => r.lvl === 'missing'), diff = cmp.res.filter(r => r.lvl === 'differs'), ok = cmp.res.filter(r => r.lvl === 'ok').length + cmp.rev.filter(r => r.lvl === 'ok').length;
+  const recent = HW.changes.filter(c => Date.now() - Date.parse(c.at) < 14 * 864e5);
+  const row = (r, side) => {
+    const L = HW_LVL[r.lvl], who = side === 'e' ? (r.e.summary || '(no name)') : (r.b.fullName || r.b.guest || ''), vi = side === 'e' ? r.e.villa : r.b.villa;
+    const ci = side === 'e' ? r.e.start_day : r.b.checkIn, co = side === 'e' ? r.e.end_day : r.b.checkOut;
+    return `<tr style="background:${L[1]}"><td><b style="color:${L[2]}">${L[0]}</b></td><td>${esc(V(vi))}</td><td>${side === 'e' ? 'Feed' : 'App'}: ${esc(who)}</td><td>${esc(dbD(ci))}</td><td>${esc(dbD(co))}</td><td>${esc(r.msg)}</td></tr>`;
+  };
+  const issues = [...bad.map(r => row(r, 'e')), ...unbl.map(r => row(r, 'b')), ...diff.map(r => row(r, 'e')), ...miss.map(r => row(r, 'e'))];
+  const evs = HW.events.filter(e => (!HW.villa || e.villa === HW.villa) && (HW.past || e.end_day >= today) && (!HW.q || (e.summary + ' ' + e.description).toLowerCase().includes(HW.q.toLowerCase())));
+  const pill = (n, label, c) => `<div style="flex:1;min-width:110px;border:1px solid #d5dae3;border-radius:8px;padding:8px 12px;background:#fff"><span style="display:block;font-size:10px;color:#6b7385;text-transform:uppercase">${label}</span><b style="font-size:20px;color:${n ? c : '#1f7a55'}">${n}</b></div>`;
+  const villaOpts = (VILLAS && VILLAS.length ? VILLAS : CAL_VILLAS).map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('');
+  box.innerHTML = `
+    <div class="dbhead"><div><h3 style="margin:0">🔗 Airbnb / Hostaway <small>— loaded from the iCal links, compared with this app</small></h3>
+      <div class="r-muted" style="font-size:12px">It only reports. Nothing here changes a booking. Hostaway and Airbnb calendars only show dates (and sometimes a name), not prices.</div></div>
+      <div class="dbtools"><button type="button" class="dbp add" id="hwSync" ${HW.busy ? 'disabled' : ''}>${HW.busy ? 'Syncing…' : '↻ Sync now'}</button><button type="button" class="dbp csv" id="hwXlsx">📊 Excel report</button><button type="button" class="dbp print" id="hwPrint">🖨️ Print</button></div></div>
+    <div class="dbkpi" style="display:flex;gap:10px;flex-wrap:wrap;margin:10px 0">${pill(bad.length, 'Conflicts with direct bookings', '#c92a2a')}${pill(unbl.length, 'Direct bookings not blocked', '#b35a00')}${pill(diff.length, 'Dates differ', '#b35a00')}${pill(miss.length, 'In feed, not in app', '#8a6d00')}${pill(recent.length, 'Changes in last 14 days', '#1c4fa8')}<div style="flex:1;min-width:110px;border:1px solid #d5dae3;border-radius:8px;padding:8px 12px;background:#fff"><span style="display:block;font-size:10px;color:#6b7385;text-transform:uppercase">Matching</span><b style="font-size:20px;color:#1f7a55">${ok}</b></div></div>
+    <details class="dbsum" ${HW.feeds.length ? '' : 'open'}><summary>⚙️ Calendar links (${HW.feeds.length}) — paste each villa's Hostaway / Airbnb iCal link</summary>
+      <table class="r-table"><thead><tr><th>Villa</th><th>Source</th><th>Link</th><th>Last sync</th><th></th></tr></thead><tbody>
+      ${HW.feeds.map(f => `<tr><td>${esc(V(f.villa))}</td><td>${esc(f.source)}${f.label ? ' · ' + esc(f.label) : ''}</td><td title="${esc(f.ical_url)}">${esc((() => { try{ const u = new URL(f.ical_url); return u.hostname + u.pathname.slice(0, 24) + '…'; }catch(_e){ return 'link'; } })())}</td>
+        <td style="color:${f.last_ok === false ? '#c92a2a' : 'inherit'}">${f.last_sync_at ? esc(agoOf(f.last_sync_at)) + ' · ' + esc(f.last_result || '') : 'waiting for the first sync'}</td><td><button type="button" class="dbp clr" data-hwdel="${esc(f.id)}">🗑️</button></td></tr>`).join('') || '<tr><td colspan="5" class="r-muted">No links yet.</td></tr>'}
+      </tbody></table>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:end"><label>Villa<br><select id="hwFVilla">${villaOpts}</select></label><label>Source<br><select id="hwFSrc"><option value="hostaway">Hostaway</option><option value="airbnb">Airbnb</option><option value="other">Other</option></select></label>
+        <label style="flex:1;min-width:260px">iCal link<br><input id="hwFUrl" type="url" placeholder="https://…" style="width:100%"></label><button type="button" class="dbp add" id="hwFAdd">＋ Add link</button></div>
+      <div class="field-hint" style="margin-top:6px">Links are visible only to Makky. A villa can have more than one link (for example Hostaway and Airbnb).</div></details>
+    <h4 style="margin:14px 0 6px">⚠️ What needs your attention</h4>
+    <div class="dbwrap"><table class="dbx"><thead><tr><th>Type</th><th>Villa</th><th>Who</th><th>Check-in</th><th>Check-out</th><th>What to check</th></tr></thead><tbody>
+      ${issues.join('') || `<tr><td colspan="6" class="r-muted" style="padding:14px;text-align:center">${HW.feeds.length ? '✅ Nothing to check — everything in the feeds matches the app.' : 'Add a calendar link above to start.'}</td></tr>`}</tbody></table></div>
+    <h4 style="margin:14px 0 6px">🕘 Changes seen in the feeds</h4>
+    <div class="dbwrap"><table class="dbx"><thead><tr><th>When</th><th>Villa</th><th>Change</th><th>Guest / summary</th><th>Was</th><th>Now</th></tr></thead><tbody>
+      ${HW.changes.slice(0, 60).map(c => `<tr><td>${esc(String(c.at).slice(0, 16).replace('T', ' '))}</td><td>${esc(V(c.villa))}</td><td><b>${{ new:'🆕 New', moved:'↔️ Dates changed', removed:'❌ Removed / cancelled', back:'↩ Back' }[c.kind]}</b></td><td>${esc(c.summary || '')}</td><td>${c.old_start ? esc(dbD(c.old_start) + ' → ' + dbD(c.old_end)) : ''}</td><td>${c.new_start ? esc(dbD(c.new_start) + ' → ' + dbD(c.new_end)) : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="r-muted" style="padding:14px;text-align:center">No changes seen yet (the first sync only records what is already there).</td></tr>'}</tbody></table></div>
+    <h4 style="margin:14px 0 6px">📋 Everything in the feeds</h4>
+    <div class="dbchips" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px"><select id="hwVilla"><option value="">All villas</option>${villaOpts}</select><input type="search" id="hwQ" placeholder="🔍 Search guest" value="${esc(HW.q)}"><label><input type="checkbox" id="hwPast" ${HW.past ? 'checked' : ''}> include past stays</label></div>
+    <div class="dbwrap"><table class="dbx"><thead><tr><th>Villa</th><th>Source</th><th>Guest / summary</th><th>Check-in</th><th>Check-out</th><th>Nights</th><th>State</th><th>First seen</th></tr></thead><tbody>
+      ${evs.map(e => `<tr${e.state === 'removed' ? ' style="opacity:.55;text-decoration:line-through"' : ''}><td>${esc(V(e.villa))}</td><td>${esc((HW.feeds.find(f => f.id === e.feed_id) || {}).source || '')}</td><td>${esc(e.summary || '')}${e.is_block ? ' <small>(blocked days)</small>' : ''}${e.description ? `<br><small class="r-muted">${esc(e.description.slice(0, 160))}</small>` : ''}</td><td>${esc(dbD(e.start_day))}</td><td>${esc(dbD(e.end_day))}</td><td class="n">${dbNights(e.start_day, e.end_day) || ''}</td><td>${e.state === 'removed' ? 'removed' : 'active'}</td><td>${esc(String(e.first_seen || '').slice(0, 10))}</td></tr>`).join('') || '<tr><td colspan="8" class="r-muted" style="padding:14px;text-align:center">Nothing loaded yet.</td></tr>'}</tbody></table></div>`;
+  box.querySelector('#hwVilla').value = HW.villa;
+  box.querySelector('#hwSync').addEventListener('click', () => hwSync(true));
+  box.querySelector('#hwXlsx').addEventListener('click', () => { try{ hwExcel(cmp); }catch(e){ alert('Could not make the Excel file. ' + (e.message || '')); } });
+  box.querySelector('#hwPrint').addEventListener('click', () => window.print());
+  box.querySelector('#hwVilla').addEventListener('change', e => { HW.villa = e.target.value; renderHw(true); });
+  box.querySelector('#hwPast').addEventListener('change', e => { HW.past = e.target.checked; renderHw(true); });
+  const q = box.querySelector('#hwQ'); q.addEventListener('input', () => { HW.q = q.value; clearTimeout(HW.t); HW.t = setTimeout(() => renderHw(true).then(() => { const n = document.getElementById('hwQ'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }), 250); });
+  box.querySelector('#hwFAdd').addEventListener('click', async () => {
+    const url = box.querySelector('#hwFUrl').value.trim();
+    if(!/^https:\/\/\S+$/.test(url)){ alert('Paste the full iCal link (it starts with https://).'); return; }
+    const { error } = await sb.from('ical_feeds').insert({ villa: box.querySelector('#hwFVilla').value, source: box.querySelector('#hwFSrc').value, ical_url: url });
+    if(error){ alert('Could not save the link: ' + (error.message || '')); return; }
+    logActivity('create', 'ical_feeds', 'Added an Airbnb/Hostaway calendar link');
+    await hwLoad(); await hwSync(true);
+  });
+  box.querySelectorAll('[data-hwdel]').forEach(b => b.addEventListener('click', async () => {
+    if(!confirm('Remove this calendar link and what was loaded from it? Your bookings are not touched.')) return;
+    const { error } = await sb.from('ical_feeds').delete().eq('id', b.dataset.hwdel);
+    if(error){ alert('Could not remove it: ' + (error.message || '')); return; }
+    await hwLoad(); renderHw(true);
+  }));
+}
+
 async function renderDirectBk(){
   const box = document.getElementById('directBkView'); if(!box) return;
   if(!(await dbColsReady())){
@@ -7994,7 +8135,7 @@ async function fetchBookings(){
   bookingStatusMsg.textContent = 'Calendar synced (live)';
   renderCalendar();
   // The Direct Bookings sheet: refresh it, unless someone is in the middle of typing a row.
-  if(DBK.open){ DBK.force = false; renderDirectBk(); }
+  if(DBK.open){ DBK.force = false; if(DBK.area === 'hw') renderHw(true); else renderDirectBk(); }
   renderHoldBanner();
   if(typeof settingsInited !== 'undefined' && settingsInited){ renderInvoiceList(); renderCancelledList(); renderReminderList(); }
   if(typeof villaReportInited !== 'undefined' && villaReportInited) renderVillaReport();
@@ -20957,27 +21098,31 @@ function initAreaSwitch(){
   if(villas) btns.push(`<button data-area="villas">🏡 Villas</button>`);
   rests.forEach(r => btns.push(`<button data-area="${esc(r.id)}">${r.icon} ${esc(restInfo(r.id).name)}</button>`));
   if(villas && dbCanSee()) btns.push(`<button data-area="direct">📒 Direct Bookings</button>`);
+  if(villas && dbCanSee() && isAdmin()) btns.push(`<button data-area="hostaway">🔗 Airbnb / Hostaway</button>`);
   bar.innerHTML = btns.join('');
   bar.style.display = btns.length > 1 ? '' : 'none';
   bar.querySelectorAll('[data-area]').forEach(b => b.addEventListener('click', () => {
     const a = b.dataset.area;
-    if(a === 'direct'){ enterDirect(); return; }
+    if(a === 'direct'){ enterDirect('direct'); return; }
+    if(a === 'hostaway'){ enterDirect('hw'); return; }
     leaveDirect();
     if(a === 'villas') leaveRest(); else enterRest(a);
   }));
   markAreaSwitch();
   fetchRestInfo().then(() => { // names may have been renamed in Settings
-    bar.querySelectorAll('[data-area]').forEach(b => { if(b.dataset.area !== 'villas' && b.dataset.area !== 'direct') b.textContent = restDef(b.dataset.area).icon + ' ' + restInfo(b.dataset.area).name; });
+    bar.querySelectorAll('[data-area]').forEach(b => { if(b.dataset.area !== 'villas' && b.dataset.area !== 'direct' && b.dataset.area !== 'hostaway') b.textContent = restDef(b.dataset.area).icon + ' ' + restInfo(b.dataset.area).name; });
   });
   if(!villas) enterRest(rests[0].id);
 }
 function markAreaSwitch(){
   const bar = document.getElementById('areaSwitch'); if(!bar) return;
-  bar.querySelectorAll('[data-area]').forEach(b => b.classList.toggle('on', (DBK.open ? 'direct' : (REST.id || 'villas')) === b.dataset.area));
+  bar.querySelectorAll('[data-area]').forEach(b => b.classList.toggle('on', (DBK.open ? (DBK.area === 'hw' ? 'hostaway' : 'direct') : (REST.id || 'villas')) === b.dataset.area));
 }
 /* ---- the Direct Bookings area: its own page beside Villas / SDA / Thai Charm ---- */
-function enterDirect(){
-  if(DBK.open || !dbCanSee()) return;
+function enterDirect(area){
+  if(!dbCanSee()) return;
+  DBK.area = area === 'hw' ? 'hw' : 'direct';
+  if(DBK.open){ markAreaSwitch(); hwShowTab(); return; }
   if(REST.id) leaveRest();
   DBK.shown = villaPanelIds().filter(p => { const el = document.getElementById(p); return el && el.style.display !== 'none'; });
   villaPanelIds().forEach(p => { const el = document.getElementById(p); if(el) el.style.display = 'none'; });
@@ -20986,7 +21131,7 @@ function enterDirect(){
   document.getElementById('directPanel').style.display = 'block';
   markAreaSwitch();
   if(!bookingsInited) initBookings(); else fetchBookings();
-  renderDirectBk();
+  hwShowTab();
 }
 function leaveDirect(){
   if(!DBK.open) return;
