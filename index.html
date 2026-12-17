@@ -4666,7 +4666,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.17-hostaway-own-area';
+const APP_VERSION = 'v2026.12.17-calendar-halfdays';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7847,32 +7847,33 @@ function dbCalHtml(){
   const all = (allBookingsRaw || []).filter(b => b.status !== 'cancelled' && b.checkIn && b.checkOut && b.checkIn <= last && b.checkOut > first);
   const villas = CAL_VILLAS.filter(v => !isHandedOver(v.id) || all.some(b => b.villa === v.id));
   const monthName = new Date(Date.UTC(Y, M - 1, 1)).toLocaleDateString('en-GB', { month:'long', year:'numeric', timeZone:'UTC' });
-  let g = '<div class="dbcalg" style="grid-template-columns:110px repeat(' + days + ',minmax(26px,1fr))"><div></div>';
+  let g = '<div class="dbcalg" style="grid-template-columns:110px repeat(' + (days * 2) + ',minmax(13px,1fr))"><div></div>';
   for(let d = 1; d <= days; d++){
     const iso = m + '-' + String(d).padStart(2, '0'), wd = new Date(iso + 'T00:00:00Z').getUTCDay();
-    g += '<div class="dh' + (wd === 0 || wd === 6 ? ' we' : '') + (iso === today ? ' td' : '') + '">' + d + '<br>' + 'SMTWTFS'[wd] + '</div>';
+    g += '<div class="dh' + (wd === 0 || wd === 6 ? ' we' : '') + (iso === today ? ' td' : '') + '" style="grid-column:' + (2 * d) + ' / span 2">' + d + '<br>' + 'SMTWTFS'[wd] + '</div>';
   }
   let row = 2;
   for(const v of villas){
     const bs = all.filter(b => b.villa === v.id).sort((a, b) => a.checkIn.localeCompare(b.checkIn)), lanes = [];
-    bs.forEach(b => { let li = lanes.findIndex(end => end < b.checkIn); if(li < 0){ li = lanes.length; lanes.push(''); } lanes[li] = dbCalAdd(b.checkOut, -1); b._lane = li; });
+    bs.forEach(b => { let li = lanes.findIndex(end => end <= b.checkIn); if(li < 0){ li = lanes.length; lanes.push(''); } lanes[li] = b.checkOut; b._lane = li; });
     const n = Math.max(1, lanes.length);
     g += '<div class="vn" style="grid-row:' + row + ' / span ' + n + '"><span style="color:' + v.color + '">●</span> ' + esc(v.name.replace(/ Villa$/i, '')) + (isHandedOver(v.id) ? ' <small style="font-weight:400;color:#6b7385">(handed over)</small>' : '') + '</div>';
     for(let l = 0; l < n; l++) for(let d = 1; d <= days; d++){
       const wd = new Date(m + '-' + String(d).padStart(2, '0') + 'T00:00:00Z').getUTCDay();
-      g += '<div class="bg' + (wd === 0 || wd === 6 ? ' we' : '') + '" style="grid-row:' + (row + l) + ';grid-column:' + (d + 1) + '"></div>';
+      g += '<div class="bg' + (wd === 0 || wd === 6 ? ' we' : '') + '" style="grid-row:' + (row + l) + ';grid-column:' + (2 * d) + ' / span 2"></div>';
     }
     bs.forEach(b => {
-      const lastNight = dbCalAdd(b.checkOut, -1), s0 = b.checkIn < first ? 1 : +b.checkIn.slice(8), e0 = lastNight > last ? days : +lastNight.slice(8);
+      // half-day bars: the stay starts at midday of check-in day and ends at midday of check-out day
+      const c0 = b.checkIn < first ? 2 : 2 * (+b.checkIn.slice(8)) + 1, c1 = b.checkOut > last ? 2 * days + 2 : 2 * (+b.checkOut.slice(8)) + 1;
       const name = b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
       const tip = name + ' · ' + dbD(b.checkIn) + ' → ' + dbD(b.checkOut) + (b.ownerStay ? ' · Owner stay' : (b.type === 'airbnb' ? ' · Airbnb' : ' · Direct')) + (b.status === 'provisional' ? ' · HOLD (not paid yet)' : '');
-      g += '<div class="bar' + (b.status === 'provisional' ? ' hold' : '') + (b.type === 'airbnb' ? ' abnb' : '') + '" title="' + esc(tip) + '" style="grid-row:' + (row + b._lane) + ';grid-column:' + (s0 + 1) + ' / ' + (e0 + 2) + ';background-color:' + v.color + '">' + esc(name) + (b.type === 'airbnb' ? ' · Airbnb' : '') + (b.ownerStay ? ' · Owner' : '') + '</div>';
+      g += '<div class="bar' + (b.status === 'provisional' ? ' hold' : '') + (b.type === 'airbnb' ? ' abnb' : '') + '" title="' + esc(tip) + '" style="grid-row:' + (row + b._lane) + ';grid-column:' + c0 + ' / ' + c1 + ';background-color:' + v.color + '">' + esc(name) + (b.type === 'airbnb' ? ' · Airbnb' : '') + (b.ownerStay ? ' · Owner' : '') + '</div>';
     });
     row += n;
   }
   g += '</div>';
   return '<div class="dbcal"><div class="dbcalnav"><h4>📅 Booking calendar</h4><button type="button" class="dbp clr" data-dbcal="-1">◀</button><b>' + esc(monthName) + '</b><button type="button" class="dbp clr" data-dbcal="1">▶</button><button type="button" class="dbp clr" data-dbcal="0">Today</button></div>'
-    + (villas.length ? g : '<div class="r-muted">No villas.</div>') + '<div class="dbcalkey">A bar covers the nights the guest stays (check-out morning is free). Striped = hold, not paid yet · dashed = Airbnb · hover a bar for the dates.</div></div>';
+    + (villas.length ? g : '<div class="r-muted">No villas.</div>') + '<div class="dbcalkey">A bar starts at the middle of the check-in day and ends at the middle of the check-out day, so a check-out and the next check-in can share a day. Striped = hold, not paid yet · dashed = Airbnb · hover a bar for the dates.</div></div>';
 }
 
 /* =====================================================================
