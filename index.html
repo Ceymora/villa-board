@@ -4664,7 +4664,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.09-direct-cancel';
+const APP_VERSION = 'v2026.12.17-direct-calendar';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7507,7 +7507,7 @@ function visibleCalVillas(){
 function renderCalVillaTabs(){
   const tabWrap = document.getElementById('villaTabs');
   if(!tabWrap) return;
-  const villaList = visibleCalVillas();
+  const villaList = visibleCalVillas().filter(v => !isHandedOver(v.id));
   if(!villaList.length) return;
   if(!villaList.some(v => v.id === currentVillaCal)) currentVillaCal = villaList[0].id;
   tabWrap.innerHTML = '';
@@ -7555,6 +7555,10 @@ function initBookings(){
    Management spreadsheet. Advance paid = the booking's "amount paid" (in its currency) and
    "paid on" date, so the calendar and this sheet can never disagree.
    ===================================================================== */
+/* Villas we no longer run: their bookings and money stay in every report, but they are left out of the pick-lists for NEW work. */
+const HANDED_OVER_VILLAS = ['noelia'];
+const isHandedOver = id => HANDED_OVER_VILLAS.includes(id);
+const pickVillas = () => CAL_VILLAS.filter(v => !isHandedOver(v.id));
 const DBK = { open:false, villa:'', status:'', q:'', editId:null, hasCols:null, hasComm:null, hasWho:null, sort:'ci-asc', sel:null };
 // The sheet shows the same records as the Bookings Calendar, and the database only lets people with the Bookings
 // Calendar tick read or write them — so the Direct Bookings tick works ON TOP of it: both are needed.
@@ -7592,8 +7596,11 @@ function dbCalc(b){
   const payable = totL !== null ? totL + (comm || 0) : null;
   const advC = b.amountPaid > 0 ? b.amountPaid : null;
   const adv = advC !== null && fx ? advC * fx : null;
-  const bal = payable !== null ? payable - (adv || 0) : null;
-  const arrBal = bal !== null && fx && b.arrivalRate ? bal / fx * b.arrivalRate : null;
+  let bal = payable !== null ? payable - (adv || 0) : null;
+  if(b.balancePaid) bal = 0;                                   // settled: nothing left to collect
+  else if(bal !== null) bal = Math.abs(bal) < 1 ? 0 : Math.round(bal * 100) / 100;   // no -0.01 from rounding
+  let arrBal = b.balancePaid ? 0 : (bal !== null && fx && b.arrivalRate ? bal / fx * b.arrivalRate : null);
+  if(arrBal !== null && Math.abs(arrBal) < 1) arrBal = 0;
   const state = b.status === 'cancelled' ? 'cancelled' : (b.balancePaid || (bal !== null && bal <= 1 && adv !== null) ? 'paid' : 'pending');
   return { cur, n, rate, fx, tot, totL, comm, payable, advC, adv, bal, arrBal, state };
 }
@@ -7625,7 +7632,7 @@ function dbFormHtml(b){
   const adv = c.adv !== null && c.adv !== undefined ? Math.round(c.adv * 100) / 100 : '';
   return `<div class="dbgrid">
     <label>Booking ID<input id="${p}Ref" value="${val(v.bookingRef)}" placeholder="e.g. 1-0521"></label>
-    <label>Villa<select id="${p}Villa">${CAL_VILLAS.map(x => `<option value="${esc(x.id)}" ${x.id === villaId ? 'selected' : ''}>${esc(x.name.replace(/ Villa$/i, ''))}</option>`).join('')}</select></label>
+    <label>Villa<select id="${p}Villa">${CAL_VILLAS.filter(x => !isHandedOver(x.id) || x.id === villaId).map(x => `<option value="${esc(x.id)}" ${x.id === villaId ? 'selected' : ''}>${esc(x.name.replace(/ Villa$/i, ''))}</option>`).join('')}</select></label>
     <label>Guest name<input id="${p}Guest" value="${val(v.fullName || v.guest)}" placeholder="Guest name"></label>
     <label>Check-in<input type="date" id="${p}CI" value="${val(v.checkIn)}"></label>
     <label>Check-out<input type="date" id="${p}CO" value="${val(v.checkOut)}"></label>
@@ -7634,6 +7641,7 @@ function dbFormHtml(b){
     <label>Booking rate (LKR per 1)<input type="number" step="0.0001" id="${p}Fx" value="${val(v.agreedRate)}" placeholder="auto"></label>
     <label>Arrival-day rate<input type="number" step="0.0001" id="${p}Arr" value="${val(v.arrivalRate)}" placeholder="optional"></label>
     <label>Advance received (LKR)<input type="number" step="0.01" id="${p}Adv" value="${val(adv)}" placeholder="0.00"></label>
+    <label>Advance received (<span id="${p}AdvXCur">${esc(cur)}</span>) <small style="font-weight:400">— type it here if the guest paid in ${esc(cur)}</small><input type="number" step="0.01" id="${p}AdvX" value="${c.advC !== null && c.advC !== undefined ? val(Math.round(c.advC * 100) / 100) : ''}" placeholder="0.00"></label>
     <label>Advance date<input type="date" id="${p}AdvD" value="${val(v.paidOn)}"></label>
     <label>Status<select id="${p}St">${['pending', 'paid', 'cancelled'].map(s => `<option value="${s}" ${(b ? c.state : 'pending') === s ? 'selected' : ''}>${DB_STATE[s][0]}</option>`).join('')}</select></label>
     <label>Booking taken by<input id="${p}Taken" list="${p}TakenList" maxlength="60" value="${val(v.takenBy)}" placeholder="e.g. Anna"><datalist id="${p}TakenList"><option value="Anna"><option value="Us"></datalist></label>
@@ -7674,11 +7682,22 @@ function dbWireInputs(p, existing){
     g('ArrBal').textContent = bal !== null && fx > 0 && arr > 0 ? dbN(bal / fx * arr) : '';
     g('Fx').disabled = g('Cur').value === 'LKR';
   };
+  /* The advance can be typed in LKR or in the booking currency (USD/EUR...): whichever was typed last is the one kept, the other follows the booking rate. */
+  const syncAdv = () => {
+    const fx = g('Cur').value === 'LKR' ? 1 : parseFloat(g('Fx').value), x = g('AdvX');
+    g('AdvXCur').textContent = g('Cur').value; x.disabled = g('Cur').value === 'LKR';
+    if(!(fx > 0)) return;
+    if(x.dataset.src === 'C'){ const v = parseFloat(x.value); g('Adv').value = v > 0 ? (Math.round(v * fx * 100) / 100) : ''; }
+    else if(x.dataset.src === 'L' || !x.value){ const a = parseFloat(g('Adv').value); x.value = a > 0 && g('Cur').value !== 'LKR' ? (Math.round(a / fx * 100) / 100) : ''; }
+  };
+  g('AdvX').addEventListener('input', () => { g('AdvX').dataset.src = 'C'; syncAdv(); calc(); });
+  g('Adv').addEventListener('input', () => { g('AdvX').dataset.src = 'L'; syncAdv(); calc(); });
+  ['Fx', 'Cur'].forEach(i => g(i).addEventListener('input', syncAdv)); g('Cur').addEventListener('change', syncAdv);
   ['CI', 'CO', 'Rate', 'Fx', 'Adv', 'Arr', 'Cur'].forEach(i => g(i).addEventListener('input', calc));
   g('Cur').addEventListener('change', calc); g('Comm').addEventListener('change', calc);
   g('Villa').addEventListener('change', () => { const v = CAL_VILLAS.find(x => x.id === g('Villa').value); if(v && !existing){ g('Cur').value = ['USD', 'EUR', 'GBP', 'LKR'].includes(v.currency) ? v.currency : 'USD'; calc(); } });
   g('CI').addEventListener('change', () => { if(!g('CO').value || g('CO').value <= g('CI').value){ const d = new Date(g('CI').value + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); g('CO').value = d.toISOString().slice(0, 10); calc(); } });
-  calc();
+  calc(); syncAdv();
 }
 function dbMsg(t, ok){ const m = document.getElementById('dbfMsg') || document.getElementById('dbMsg'); if(!m) return; m.textContent = t || ''; m.style.display = t ? '' : 'none'; m.style.background = ok ? '#e8f6ee' : '#fdecec'; m.style.color = ok ? '#1f7a55' : '#a11'; }
 
@@ -7711,12 +7730,13 @@ async function dbSave(p, existing){
   if(commOn && !DBK.hasComm){ dbMsg('Run file 65 in Supabase first (it adds the commission column), then reload.'); return; }
   const nights = dbNights(ci, co), totL = nights * rate * fx * (commOn ? 1 + DB_COMM / 100 : 1), state = status;
   // An untouched advance keeps its exact stored value (the sheet shows it rounded to 2 decimals).
+  const xEl = g('AdvX'), advC = (xEl && xEl.dataset.src === 'C' && cur !== 'LKR' && parseFloat(xEl.value) > 0) ? parseFloat(xEl.value) : null;   // exact amount typed in USD/EUR
   const oldAdv = existing ? dbCalc(existing).adv : null;
   const advSame = existing && ((oldAdv === null && advL === 0) || (oldAdv !== null && Math.round(oldAdv * 100) === Math.round(advL * 100)));
   const payload = {
     villa, check_in:ci, check_out:co, type:'direct', guest, guest_full_name:guest, currency:cur, rate_usd:rate,
     fx_rate: cur === 'LKR' ? null : fx, fx_rate_date: cur === 'LKR' ? null : bookingDate,
-    amount_paid: advSame ? (existing.amountPaid || 0) : (advL > 0 ? advL / fx : 0), paid_on: advL > 0 ? (advD || todayISO()) : null,
+    amount_paid: advSame ? (existing.amountPaid || 0) : (advC !== null ? advC : (advL > 0 ? advL / fx : 0)), paid_on: advL > 0 ? (advD || todayISO()) : null,
     booking_date: bookingDate, payment_terms: advL >= totL - 1 ? 'full' : 'deposit',
     booking_ref: s('Ref') || null, arrival_rate: arr, sheet_notes: s('Notes') || null,
     ...(DBK.hasComm ? { client_commission_pct: commOn ? DB_COMM : 0 } : {}),
@@ -7773,9 +7793,9 @@ function dbPrintReport(rows, label){
   const due = l => l.filter(r => r.c.state === 'pending').reduce((t, r) => t + ((r.c.arrBal !== null ? r.c.arrBal : r.c.bal) || 0), 0);
   const ST = { paid:'#e8f6ee', pending:'#fff6dd', cancelled:'#fdecec' };
   const td = (v, c) => '<td' + (c ? ' class="' + c + '"' : '') + '>' + esc(v == null ? '' : String(v)) + '</td>';
-  const head = ['ID', 'Villa', 'Guest', 'Check-in', 'Check-out', 'Nights', 'Cur', 'Rate / night', 'Total', 'Booking rate', 'Total (LKR)', 'Commission 2.5% (LKR)', 'Total payable (LKR)', 'Advance (LKR)', 'Advance date', 'Balance (LKR)', 'Arrival rate', 'Bal. @ arrival', 'Booked by', 'Payment received by', 'Status', 'Notes'];
+  const head = ['ID', 'Villa', 'Guest', 'Check-in', 'Check-out', 'Nights', 'Cur', 'Rate / night', 'Total', 'Booking rate', 'Total (LKR)', 'Commission 2.5% (LKR)', 'Total payable (LKR)', 'Advance (LKR)', 'Advance (USD / EUR)', 'Advance date', 'Balance (LKR)', 'Arrival rate', 'Bal. @ arrival', 'Booked by', 'Payment received by', 'Status', 'Notes'];
   const body = list.map(({ b, c }) => '<tr style="background:' + ST[c.state] + '">' + td(b.bookingRef || '') + td(dbVillaName(b.villa)) + td(b.fullName || b.guest || '') + td(dbD(b.checkIn)) + td(dbD(b.checkOut)) + td(c.n, 'n') + td(c.cur)
-    + td(c.rate === null || c.rate === undefined ? '' : Number(c.rate).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:4 }), 'n') + td(dbN(c.tot), 'n') + td(c.cur === 'LKR' ? '' : dbN(c.fx, 4), 'n') + td(dbN(c.totL), 'n') + td(dbN(c.comm), 'n') + td(dbN(c.payable), 'n') + td(dbN(c.adv), 'n') + td(dbD(b.paidOn))
+    + td(c.rate === null || c.rate === undefined ? '' : Number(c.rate).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:4 }), 'n') + td(dbN(c.tot), 'n') + td(c.cur === 'LKR' ? '' : dbN(c.fx, 4), 'n') + td(dbN(c.totL), 'n') + td(dbN(c.comm), 'n') + td(dbN(c.payable), 'n') + td(dbN(c.adv), 'n') + td(c.advC === null || c.cur === 'LKR' ? '' : c.cur + ' ' + dbN(c.advC), 'n') + td(dbD(b.paidOn))
     + td(dbN(c.bal), 'n') + td(dbN(b.arrivalRate, 4), 'n') + td(dbN(c.arrBal), 'n') + td(b.takenBy || '') + td(b.payRecvBy || '') + td(DB_STATE[c.state][0].replace(/^[^A-Za-z]+/, '')) + td(b.sheetNotes || '') + '</tr>').join('');
   const byVilla = CAL_VILLAS.map(v => { const l = live.filter(r => r.b.villa === v.id); if(!l.length) return '';
     return '<tr>' + td(v.name) + td(l.length, 'n') + td(sum(l, 'n'), 'n') + td(dbN(sum(l, 'payable')), 'n') + td(dbN(sum(l, 'adv')), 'n') + td(dbN(due(l)), 'n') + td(l.filter(r => r.c.state === 'paid').length, 'n') + '</tr>'; }).join('');
@@ -7789,12 +7809,60 @@ function dbPrintReport(rows, label){
     + '</style></head><body><div class="hd">' + (logo && /^(https:|data:image\/)/.test(logo) ? '<img src="' + esc(logo) + '" alt="">' : '')
     + '<div><h1>' + esc(co.name || co.companyName || 'Ceymora Management') + ' — Direct Bookings Report</h1><div class="sub">' + esc(label) + ' · Printed ' + esc(dbD(todayISO())) + ' · Cancelled bookings are listed but not counted in the totals</div></div></div>'
     + '<div class="kpi"><div><span>Bookings</span><b>' + live.length + '</b></div><div><span>Nights</span><b>' + sum(live, 'n') + '</b></div><div><span>Total payable (LKR)</span><b>' + dbN(sum(live, 'payable')) + '</b></div><div><span>Commission (LKR)</span><b>' + dbN(sum(live, 'comm')) + '</b></div><div><span>Advance received (LKR)</span><b>' + dbN(sum(live, 'adv')) + '</b></div><div><span>Still to collect (LKR)</span><b>' + dbN(due(live)) + '</b></div></div>'
-    + '<table><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + (body || '<tr><td colspan="22">No bookings match.</td></tr>')
-    + '<tr class="tot"><td colspan="5">Total (' + live.length + ' bookings)</td><td class="n">' + sum(live, 'n') + '</td><td colspan="4"></td><td class="n">' + dbN(sum(live, 'totL')) + '</td><td class="n">' + dbN(sum(live, 'comm')) + '</td><td class="n">' + dbN(sum(live, 'payable')) + '</td><td class="n">' + dbN(sum(live, 'adv')) + '</td><td></td><td class="n">' + dbN(live.reduce((t, r) => t + (r.c.bal || 0), 0)) + '</td><td></td><td class="n">' + dbN(due(live)) + '</td><td colspan="4"></td></tr></tbody></table>'
+    + '<table><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + (body || '<tr><td colspan="23">No bookings match.</td></tr>')
+    + '<tr class="tot"><td colspan="5">Total (' + live.length + ' bookings)</td><td class="n">' + sum(live, 'n') + '</td><td colspan="4"></td><td class="n">' + dbN(sum(live, 'totL')) + '</td><td class="n">' + dbN(sum(live, 'comm')) + '</td><td class="n">' + dbN(sum(live, 'payable')) + '</td><td class="n">' + dbN(sum(live, 'adv')) + '</td><td></td><td></td><td class="n">' + dbN(live.reduce((t, r) => t + (r.c.bal || 0), 0)) + '</td><td></td><td class="n">' + dbN(due(live)) + '</td><td colspan="4"></td></tr></tbody></table>'
     + '<h2>Summary by villa</h2><table style="max-width:700px"><thead><tr><th>Villa</th><th>Bookings</th><th>Nights</th><th>Total payable (LKR)</th><th>Advance (LKR)</th><th>Still to collect (LKR)</th><th>Paid</th></tr></thead><tbody>' + (byVilla || '<tr><td colspan="7">Nothing yet.</td></tr>') + '</tbody></table>'
     + '<div class="sig"><div>Prepared by</div><div>Checked by</div></div></body></html>');
   w.document.close(); setTimeout(() => w.print(), 400);
   logActivity('print', 'villa_bookings', 'Printed the Direct Bookings report (' + label + ')');
+}
+
+
+/* ---- Booking calendar under "Summary by villa": who is in which villa, day by day ---- */
+function dbCalAdd(iso, n){ const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function dbCalHtml(){
+  if(!document.getElementById('dbCalStyle')){
+    const st = document.createElement('style'); st.id = 'dbCalStyle';
+    st.textContent = '.dbcal{margin-top:14px;border:1px solid var(--line,#d9dde5);border-radius:12px;background:#fff;padding:12px;overflow:auto}'
+      + '.dbcal h4{margin:0}.dbcalnav{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}.dbcalnav b{min-width:140px;text-align:center}'
+      + '.dbcalg{display:grid;gap:2px;min-width:880px;align-items:center}.dbcalg .dh{font-size:10px;text-align:center;color:#6b7385;line-height:1.2}.dbcalg .dh.we{color:#c92a2a}.dbcalg .dh.td{background:#fff3bf;border-radius:4px}'
+      + '.dbcalg .vn{grid-column:1;font-weight:700;font-size:12px;padding:6px 8px 6px 0;position:sticky;left:0;background:#fff;z-index:2}.dbcalg .bg{height:22px;background:#f3f5f9;border-radius:3px}.dbcalg .bg.we{background:#eceff5}'
+      + '.dbcalg .bar{height:22px;border-radius:5px;color:#fff;font-size:11px;font-weight:600;padding:0 6px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:22px;z-index:1;cursor:default}'
+      + '.dbcalg .bar.hold{background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.35) 0 6px,transparent 6px 12px)}.dbcalg .bar.abnb{opacity:.72;outline:1px dashed rgba(0,0,0,.35)}'
+      + '.dbcalkey{font-size:11px;color:#6b7385;margin-top:8px}';
+    document.head.appendChild(st);
+  }
+  const m = DBK.calMonth || todayISO().slice(0, 7), [Y, M] = m.split('-').map(Number), days = new Date(Y, M, 0).getDate();
+  const first = m + '-01', last = m + '-' + String(days).padStart(2, '0'), today = todayISO();
+  const all = (allBookingsRaw || []).filter(b => b.status !== 'cancelled' && b.checkIn && b.checkOut && b.checkIn <= last && b.checkOut > first);
+  const villas = CAL_VILLAS.filter(v => !isHandedOver(v.id) || all.some(b => b.villa === v.id));
+  const monthName = new Date(Date.UTC(Y, M - 1, 1)).toLocaleDateString('en-GB', { month:'long', year:'numeric', timeZone:'UTC' });
+  let g = '<div class="dbcalg" style="grid-template-columns:110px repeat(' + days + ',minmax(26px,1fr))"><div></div>';
+  for(let d = 1; d <= days; d++){
+    const iso = m + '-' + String(d).padStart(2, '0'), wd = new Date(iso + 'T00:00:00Z').getUTCDay();
+    g += '<div class="dh' + (wd === 0 || wd === 6 ? ' we' : '') + (iso === today ? ' td' : '') + '">' + d + '<br>' + 'SMTWTFS'[wd] + '</div>';
+  }
+  let row = 2;
+  for(const v of villas){
+    const bs = all.filter(b => b.villa === v.id).sort((a, b) => a.checkIn.localeCompare(b.checkIn)), lanes = [];
+    bs.forEach(b => { let li = lanes.findIndex(end => end < b.checkIn); if(li < 0){ li = lanes.length; lanes.push(''); } lanes[li] = dbCalAdd(b.checkOut, -1); b._lane = li; });
+    const n = Math.max(1, lanes.length);
+    g += '<div class="vn" style="grid-row:' + row + ' / span ' + n + '"><span style="color:' + v.color + '">●</span> ' + esc(v.name.replace(/ Villa$/i, '')) + (isHandedOver(v.id) ? ' <small style="font-weight:400;color:#6b7385">(handed over)</small>' : '') + '</div>';
+    for(let l = 0; l < n; l++) for(let d = 1; d <= days; d++){
+      const wd = new Date(m + '-' + String(d).padStart(2, '0') + 'T00:00:00Z').getUTCDay();
+      g += '<div class="bg' + (wd === 0 || wd === 6 ? ' we' : '') + '" style="grid-row:' + (row + l) + ';grid-column:' + (d + 1) + '"></div>';
+    }
+    bs.forEach(b => {
+      const lastNight = dbCalAdd(b.checkOut, -1), s0 = b.checkIn < first ? 1 : +b.checkIn.slice(8), e0 = lastNight > last ? days : +lastNight.slice(8);
+      const name = b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
+      const tip = name + ' · ' + dbD(b.checkIn) + ' → ' + dbD(b.checkOut) + (b.type === 'airbnb' ? ' · Airbnb' : ' · Direct') + (b.status === 'provisional' ? ' · HOLD (not paid yet)' : '');
+      g += '<div class="bar' + (b.status === 'provisional' ? ' hold' : '') + (b.type === 'airbnb' ? ' abnb' : '') + '" title="' + esc(tip) + '" style="grid-row:' + (row + b._lane) + ';grid-column:' + (s0 + 1) + ' / ' + (e0 + 2) + ';background-color:' + v.color + '">' + esc(name) + (b.type === 'airbnb' ? ' · Airbnb' : '') + '</div>';
+    });
+    row += n;
+  }
+  g += '</div>';
+  return '<div class="dbcal"><div class="dbcalnav"><h4>📅 Booking calendar</h4><button type="button" class="dbp clr" data-dbcal="-1">◀</button><b>' + esc(monthName) + '</b><button type="button" class="dbp clr" data-dbcal="1">▶</button><button type="button" class="dbp clr" data-dbcal="0">Today</button></div>'
+    + (villas.length ? g : '<div class="r-muted">No villas.</div>') + '<div class="dbcalkey">A bar covers the nights the guest stays (check-out morning is free). Striped = hold, not paid yet · dashed = Airbnb · hover a bar for the dates.</div></div>';
 }
 
 async function renderDirectBk(){
@@ -7807,11 +7875,11 @@ async function renderDirectBk(){
   const live = rows.filter(b => b.status !== 'cancelled').map(b => ({ b, c:dbCalc(b) }));
   const sum = k => live.reduce((s, r) => s + (r.c[k] || 0), 0);
   const toCollect = live.filter(r => r.c.state === 'pending').reduce((s, r) => s + ((r.c.arrBal !== null ? r.c.arrBal : r.c.bal) || 0), 0);
-  const villas = CAL_VILLAS.filter(v => all.some(b => b.villa === v.id) || !lockedVilla());
+  const villas = pickVillas().filter(v => all.some(b => b.villa === v.id) || !lockedVilla());
   const chip = (k, label, cur, attr) => `<button type="button" class="dbchip${cur ? ' on' : ''}" data-${attr}="${esc(k)}">${label}</button>`;
   const stCount = s => all.filter(b => (!DBK.villa || b.villa === DBK.villa) && dbCalc(b).state === s).length;
   if(DBK.sel && !all.some(x => String(x.id) === String(DBK.sel))) DBK.sel = null;
-  const th = ['ID', 'Villa', 'Guest name', 'Check-in', 'Check-out', 'Nights', 'Cur', 'Rate / night', 'Total', 'Booking rate<br>(LKR per 1)', 'Total<br>(LKR)', 'Commission<br>2.5% (LKR)', 'Total payable<br>(LKR)', 'Advance<br>(LKR)', 'Advance<br>date', 'Balance<br>(LKR)', 'Arrival<br>rate', 'Balance @<br>arrival rate', 'Booked<br>by', 'Payment<br>received by', 'Status', 'Notes'];
+  const th = ['ID', 'Villa', 'Guest name', 'Check-in', 'Check-out', 'Nights', 'Cur', 'Rate / night', 'Total', 'Booking rate<br>(LKR per 1)', 'Total<br>(LKR)', 'Commission<br>2.5% (LKR)', 'Total payable<br>(LKR)', 'Advance<br>(LKR)', 'Advance<br>(USD / EUR)', 'Advance<br>date', 'Balance<br>(LKR)', 'Arrival<br>rate', 'Balance @<br>arrival rate', 'Booked<br>by', 'Payment<br>received by', 'Status', 'Notes'];
   const rowHtml = b => {
     const c = dbCalc(b), st = DB_STATE[c.state];
     return `<tr data-dbrow="${b.id}" data-st="${c.state}" class="${String(DBK.sel) === String(b.id) ? 'sel' : ''}">
@@ -7820,7 +7888,7 @@ async function renderDirectBk(){
       <td class="guest">${esc(b.fullName || b.guest || '')}${b.status === 'provisional' ? ' <span class="dbhold" title="No money received yet — the dates are only held">HOLD</span>' : ''}</td>
       <td>${esc(dbD(b.checkIn))}</td><td>${esc(dbD(b.checkOut))}</td><td class="n">${c.n === null ? '' : c.n}</td><td>${esc(c.cur)}</td>
       <td class="n blue">${c.rate === null || c.rate === undefined ? '' : Number(c.rate).toLocaleString('en-US', { minimumFractionDigits:2, maximumFractionDigits:4 })}</td><td class="n">${dbN(c.tot)}</td><td class="n blue">${c.cur === 'LKR' ? '' : dbN(c.fx, 4)}</td>
-      <td class="n">${dbN(c.totL)}</td><td class="n comm">${dbN(c.comm)}</td><td class="n lkr">${dbN(c.payable)}</td><td class="n lkr">${dbN(c.adv)}</td><td>${esc(dbD(b.paidOn))}</td>
+      <td class="n">${dbN(c.totL)}</td><td class="n comm">${dbN(c.comm)}</td><td class="n lkr">${dbN(c.payable)}</td><td class="n lkr">${dbN(c.adv)}</td><td class="n">${c.advC === null || c.cur === 'LKR' ? '' : esc(c.cur) + ' ' + dbN(c.advC)}</td><td>${esc(dbD(b.paidOn))}</td>
       <td class="n bal">${dbN(c.bal)}</td><td class="n blue">${dbN(b.arrivalRate, 4)}</td><td class="n bal">${dbN(c.arrBal)}</td>
       <td>${esc(b.takenBy || '')}</td><td>${esc(b.payRecvBy || '')}</td>
       <td><span class="dbst" style="background:${st[1]};color:${st[2]}">${st[0]}</span></td><td class="notes">${esc(b.sheetNotes || '')}</td></tr>`;
@@ -7843,8 +7911,14 @@ async function renderDirectBk(){
     <div id="dbMsg" class="dbmsg" style="display:none"></div>
     <div class="dbwrap"><table class="dbx"><thead><tr>${th.map(t => `<th>${t}</th>`).join('')}</tr></thead><tbody>
       ${rows.length ? rows.map(rowHtml).join('') : `<tr><td colspan="${th.length}" class="r-muted" style="padding:18px;text-align:center;cursor:default">No direct bookings match.${edit ? ' Press “＋ Add booking” to enter the first one.' : ''}</td></tr>`}
-      <tr class="dbtot"><td colspan="5">Total (${live.length} bookings, cancelled not counted)</td><td class="n">${sum('n')}</td><td colspan="4"></td><td class="n">${dbN(sum('totL'))}</td><td class="n comm">${dbN(sum('comm'))}</td><td class="n lkr">${dbN(sum('payable'))}</td><td class="n lkr">${dbN(sum('adv'))}</td><td></td><td class="n bal">${dbN(live.reduce((s, r) => s + (r.c.bal || 0), 0))}</td><td></td><td class="n bal">${dbN(toCollect)}</td><td colspan="4"></td></tr></tbody></table></div>
-    <details class="dbsum"><summary>📊 Summary by villa</summary><table class="r-table"><thead><tr><th>Villa</th><th class="n">Bookings</th><th class="n">Nights</th><th class="n">Total payable (LKR)</th><th class="n">Advance (LKR)</th><th class="n">Still to collect (LKR)</th><th class="n">Paid</th></tr></thead><tbody>${sumRows || '<tr><td colspan="7" class="r-muted">Nothing yet.</td></tr>'}</tbody></table></details>`;
+      <tr class="dbtot"><td colspan="5">Total (${live.length} bookings, cancelled not counted)</td><td class="n">${sum('n')}</td><td colspan="4"></td><td class="n">${dbN(sum('totL'))}</td><td class="n comm">${dbN(sum('comm'))}</td><td class="n lkr">${dbN(sum('payable'))}</td><td class="n lkr">${dbN(sum('adv'))}</td><td></td><td></td><td class="n bal">${dbN(live.reduce((s, r) => s + (r.c.bal || 0), 0))}</td><td></td><td class="n bal">${dbN(toCollect)}</td><td colspan="4"></td></tr></tbody></table></div>
+    <details class="dbsum"><summary>📊 Summary by villa</summary><table class="r-table"><thead><tr><th>Villa</th><th class="n">Bookings</th><th class="n">Nights</th><th class="n">Total payable (LKR)</th><th class="n">Advance (LKR)</th><th class="n">Still to collect (LKR)</th><th class="n">Paid</th></tr></thead><tbody>${sumRows || '<tr><td colspan="7" class="r-muted">Nothing yet.</td></tr>'}</tbody></table></details>${dbCalHtml()}`;
+  box.querySelectorAll('[data-dbcal]').forEach(b => b.addEventListener('click', () => {
+    const k = +b.dataset.dbcal, cur = DBK.calMonth || todayISO().slice(0, 7);
+    if(k === 0) DBK.calMonth = todayISO().slice(0, 7);
+    else { const [y, m] = cur.split('-').map(Number), d = new Date(Date.UTC(y, m - 1 + k, 1)); DBK.calMonth = d.toISOString().slice(0, 7); }
+    renderDirectBk();
+  }));
   // selection: updates the highlight and the Edit / Delete buttons without redrawing (keeps your scroll place)
   const selRow = () => all.find(x => String(x.id) === String(DBK.sel)) || null;
   const selUi = () => {
@@ -11387,7 +11461,7 @@ function advQuickReset(){
   g('advBillError').style.display = 'none';
   advBillFileHandler.reset();
   const forSel = g('advBillFor');
-  forSel.innerHTML = Object.keys(FOR_LABELS).map(k => `<option value="${k}">${esc(FOR_LABELS[k])}</option>`).join('');
+  forSel.innerHTML = Object.keys(FOR_LABELS).filter(k => !isHandedOver(k)).map(k => `<option value="${k}">${esc(FOR_LABELS[k])}</option>`).join('');
   const adv = advPanelRecord;
   forSel.value = (adv && adv.card === 'kalava_card') ? 'kalava' : firstVillaId();
   g('advBillAccount').dataset.touched = '';
@@ -14539,7 +14613,7 @@ function openStaffAdvanceStatement(name){
   const officeBox = name === 'Office' ? allCashTxns.filter(t => t.card === 'ceymora').reduce((n, t) => n + cardEffect(t), 0) : 0;
   const holding = (w.balance || 0) + officeBox;
   const openLeft = open.reduce((n, t) => n + advFigures(t).left, 0);
-  const placeOpts = Object.keys(FOR_LABELS).map(k => `<option value="${esc(k)}"${k === advHomePlace(name) ? ' selected' : ''}>${esc(FOR_LABELS[k])}</option>`).join('');
+  const placeOpts = Object.keys(FOR_LABELS).filter(k => !isHandedOver(k)).map(k => `<option value="${esc(k)}"${k === advHomePlace(name) ? ' selected' : ''}>${esc(FOR_LABELS[k])}</option>`).join('');
   let html = `<div class="simple-adv">
     <div class="sa-balance ${holding < 0 ? 'neg' : ''}">
       <div class="sa-label">${esc(name)} is holding</div>
