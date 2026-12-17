@@ -3989,6 +3989,7 @@ function rowToBooking(r){ return {
   balancePaidOn: r.balance_paid_on || null,
   sheetNotes: r.sheet_notes || '',
   commissionPct: Number(r.client_commission_pct) || 0,   // file 65: % added to what the client pays
+  ownerStay: !!r.owner_stay,                 // file 73: villa owner staying, nothing charged
   takenBy: r.taken_by || '',                // file 67: who took the booking
   payRecvBy: r.payment_received_by || '',   // file 67: who received the payment (Us / Anna)
 }; }
@@ -4664,7 +4665,7 @@ function canApproveUndo(){ return hasPerm('approve_undo'); }
 function canDelete(){ return hasPerm('delete_records'); }
 // Bump this on every delivered file. It is printed on the login badge, and it is the
 // only way to tell at a glance whether the browser is running the newest copy.
-const APP_VERSION = 'v2026.12.17-direct-calendar';
+const APP_VERSION = 'v2026.12.17-owner-stay';
 function isAdmin(){ return hasPerm('admin'); }
 function canManageUsers(){ return hasPerm('admin') || hasPerm('manage_users'); }
 
@@ -7588,6 +7589,7 @@ const dbD = iso => { if(!iso) return ''; const p = String(iso).slice(0, 10).spli
 function dbNights(ci, co){ if(!ci || !co) return null; const n = Math.round((new Date(co + 'T00:00:00Z') - new Date(ci + 'T00:00:00Z')) / 864e5); return n > 0 ? n : null; }
 /* Every figure of a row, worked out the way the spreadsheet's formulas do. */
 function dbCalc(b){
+  if(b.ownerStay){ const n0 = dbNights(b.checkIn, b.checkOut), cur0 = bookingCur(b); return { cur:cur0, n:n0, rate:0, fx:null, tot:0, totL:0, comm:null, payable:0, advC:null, adv:null, bal:0, arrBal:null, state: b.status === 'cancelled' ? 'cancelled' : 'owner' }; }
   const cur = bookingCur(b), n = dbNights(b.checkIn, b.checkOut), rate = b.rateRaw;
   const fx = cur === 'LKR' ? 1 : (b.agreedRate || null);
   const tot = n && rate !== null && rate !== undefined ? n * rate : null;
@@ -7604,7 +7606,7 @@ function dbCalc(b){
   const state = b.status === 'cancelled' ? 'cancelled' : (b.balancePaid || (bal !== null && bal <= 1 && adv !== null) ? 'paid' : 'pending');
   return { cur, n, rate, fx, tot, totL, comm, payable, advC, adv, bal, arrBal, state };
 }
-const DB_STATE = { paid:['✅ Paid', '#e8f6ee', '#1f7a55'], pending:['⏳ Pending', '#fff6dd', '#a35a00'], cancelled:['❌ Cancelled', '#fdecec', '#c92a2a'] };
+const DB_STATE = { owner:['🏠 Owner stay', '#e7f0ff', '#1c4fa8'], paid:['✅ Paid', '#e8f6ee', '#1f7a55'], pending:['⏳ Pending', '#fff6dd', '#a35a00'], cancelled:['❌ Cancelled', '#fdecec', '#c92a2a'] };
 
 function initDirectBk(){ /* the Direct Bookings page is its own area now (see enterDirect) */ }
 async function dbColsReady(){
@@ -7612,6 +7614,7 @@ async function dbColsReady(){
   try{ const { error } = await sb.from('villa_bookings').select('booking_ref,arrival_rate,balance_paid,sheet_notes').limit(1); DBK.hasCols = !error; }catch(_e){ DBK.hasCols = false; }
   try{ const { error } = await sb.from('villa_bookings').select('client_commission_pct').limit(1); DBK.hasComm = !error; }catch(_e){ DBK.hasComm = false; }
   try{ const { error } = await sb.from('villa_bookings').select('taken_by,payment_received_by').limit(1); DBK.hasWho = !error; }catch(_e){ DBK.hasWho = false; }
+  try{ const { error } = await sb.from('villa_bookings').select('owner_stay').limit(1); DBK.hasOwner = !error; }catch(_e){ DBK.hasOwner = false; }
   return DBK.hasCols;
 }
 function dbRows(){
@@ -7646,6 +7649,7 @@ function dbFormHtml(b){
     <label>Status<select id="${p}St">${['pending', 'paid', 'cancelled'].map(s => `<option value="${s}" ${(b ? c.state : 'pending') === s ? 'selected' : ''}>${DB_STATE[s][0]}</option>`).join('')}</select></label>
     <label>Booking taken by<input id="${p}Taken" list="${p}TakenList" maxlength="60" value="${val(v.takenBy)}" placeholder="e.g. Anna"><datalist id="${p}TakenList"><option value="Anna"><option value="Us"></datalist></label>
     <label>Payment received by<select id="${p}RecvBy"><option value="">—</option>${['Us', 'Anna'].map(x => `<option ${v.payRecvBy === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label class="full dbcommrow"><span><input type="checkbox" id="${p}Owner" ${v.ownerStay ? 'checked' : ''}> 🏠 Owner stay — the villa owner is staying, nothing is charged (dates are blocked, no income counted)</span></label>
     <label class="full dbcommrow"><span><input type="checkbox" id="${p}Comm" ${v.commissionPct > 0 ? 'checked' : ''}> Add ${DB_COMM}% commission — charged to the client on top of the total</span></label>
     <label class="full">Notes<input id="${p}Notes" value="${val(v.sheetNotes)}" placeholder="Notes"></label>
   </div>
@@ -7697,17 +7701,21 @@ function dbWireInputs(p, existing){
   g('Cur').addEventListener('change', calc); g('Comm').addEventListener('change', calc);
   g('Villa').addEventListener('change', () => { const v = CAL_VILLAS.find(x => x.id === g('Villa').value); if(v && !existing){ g('Cur').value = ['USD', 'EUR', 'GBP', 'LKR'].includes(v.currency) ? v.currency : 'USD'; calc(); } });
   g('CI').addEventListener('change', () => { if(!g('CO').value || g('CO').value <= g('CI').value){ const d = new Date(g('CI').value + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); g('CO').value = d.toISOString().slice(0, 10); calc(); } });
-  calc(); syncAdv();
+  const ownerToggle = () => { const o = g('Owner').checked; ['Rate', 'Fx', 'Arr', 'Adv', 'AdvX', 'AdvD', 'St', 'Comm'].forEach(i => { const e = g(i); if(e){ e.disabled = o || (i === 'Fx' && g('Cur').value === 'LKR'); } }); if(o){ g('Rate').value = '0'; g('Adv').value = ''; g('AdvX').value = ''; g('Comm').checked = false; } calc(); };
+  g('Owner').addEventListener('change', ownerToggle);
+  calc(); syncAdv(); if(g('Owner').checked) ownerToggle();
 }
 function dbMsg(t, ok){ const m = document.getElementById('dbfMsg') || document.getElementById('dbMsg'); if(!m) return; m.textContent = t || ''; m.style.display = t ? '' : 'none'; m.style.background = ok ? '#e8f6ee' : '#fdecec'; m.style.color = ok ? '#1f7a55' : '#a11'; }
 
 /* Save a new row (existing = null) or a corrected row. */
 async function dbSave(p, existing){
   const g = id => document.getElementById(p + id), s = id => g(id).value.trim();
-  const ci = s('CI'), co = s('CO'), guest = s('Guest'), villa = g('Villa').value, cur = g('Cur').value, status = g('St').value;
+  const ci = s('CI'), co = s('CO'), guest = s('Guest'), villa = g('Villa').value, cur = g('Cur').value, status = g('Owner').checked ? 'owner' : g('St').value;
   if(!guest){ dbMsg('Write the guest name.'); return; }
   if(!ci || !co || co <= ci){ dbMsg('Check-out must be after check-in.'); return; }
-  const rate = parseFloat(g('Rate').value); if(!(rate >= 0)){ dbMsg('Write the rate per night.'); return; }
+  const owner = !!g('Owner').checked;
+  if(owner && !DBK.hasOwner){ dbMsg('Run file 73 in Supabase first (it adds the Owner stay option), then reload.'); return; }
+  const rate = owner ? 0 : parseFloat(g('Rate').value); if(!(rate >= 0)){ dbMsg('Write the rate per night.'); return; }
   const advL = g('Adv').value === '' ? 0 : parseFloat(g('Adv').value); if(!(advL >= 0)){ dbMsg('The advance cannot be below 0.'); return; }
   const advD = s('AdvD') || null, arr = g('Arr').value === '' ? null : parseFloat(g('Arr').value);
   if(arr !== null && !(arr > 0)){ dbMsg('Write a valid arrival rate.'); return; }
@@ -7720,7 +7728,7 @@ async function dbSave(p, existing){
   }
   if(!(await fxColsReady())){ dbMsg('Run file 10 in Supabase first (saved exchange rate).'); return; }
   const bookingDate = (existing && existing.bookingDate) || advD || todayISO();
-  let fx = cur === 'LKR' ? 1 : parseFloat(g('Fx').value);
+  let fx = (cur === 'LKR' || owner) ? 1 : parseFloat(g('Fx').value);
   if(!(fx > 0)) fx = await getFxRate(bookingDate, cur);
   if(!(fx > 0)){ dbMsg('Could not get the exchange rate. Type the booking rate in the “Booking rate” cell.'); return; }
   if(!(existing && existing.agreedRate && fx === existing.agreedRate)) fx = Math.round(fx * 10000) / 10000;   // keep a saved rate exactly as it was
@@ -7743,7 +7751,8 @@ async function dbSave(p, existing){
     ...(DBK.hasWho ? { taken_by: s('Taken') || null, payment_received_by: g('RecvBy').value || null } : {}),
     balance_paid: state === 'paid', balance_paid_on: state === 'paid' ? ((existing && existing.balancePaidOn) || todayISO()) : null,
     // Nothing is truly booked until money has arrived: no advance and not paid = a hold on the calendar.
-    status: state === 'cancelled' ? 'cancelled' : (advL > 0 || state === 'paid' ? 'confirmed' : 'provisional'),
+    ...(DBK.hasOwner ? { owner_stay: owner } : {}),
+    status: state === 'cancelled' ? 'cancelled' : (owner || advL > 0 || state === 'paid' ? 'confirmed' : 'provisional'),
   };
   if(state === 'cancelled' && !(existing && existing.status === 'cancelled')) payload.cancelled_on = todayISO();
   if(state !== 'cancelled' && existing && existing.status === 'cancelled'){ payload.cancelled_on = null; }
@@ -7855,8 +7864,8 @@ function dbCalHtml(){
     bs.forEach(b => {
       const lastNight = dbCalAdd(b.checkOut, -1), s0 = b.checkIn < first ? 1 : +b.checkIn.slice(8), e0 = lastNight > last ? days : +lastNight.slice(8);
       const name = b.fullName || b.guest || (b.type === 'airbnb' ? 'Airbnb guest' : 'Guest');
-      const tip = name + ' · ' + dbD(b.checkIn) + ' → ' + dbD(b.checkOut) + (b.type === 'airbnb' ? ' · Airbnb' : ' · Direct') + (b.status === 'provisional' ? ' · HOLD (not paid yet)' : '');
-      g += '<div class="bar' + (b.status === 'provisional' ? ' hold' : '') + (b.type === 'airbnb' ? ' abnb' : '') + '" title="' + esc(tip) + '" style="grid-row:' + (row + b._lane) + ';grid-column:' + (s0 + 1) + ' / ' + (e0 + 2) + ';background-color:' + v.color + '">' + esc(name) + (b.type === 'airbnb' ? ' · Airbnb' : '') + '</div>';
+      const tip = name + ' · ' + dbD(b.checkIn) + ' → ' + dbD(b.checkOut) + (b.ownerStay ? ' · Owner stay' : (b.type === 'airbnb' ? ' · Airbnb' : ' · Direct')) + (b.status === 'provisional' ? ' · HOLD (not paid yet)' : '');
+      g += '<div class="bar' + (b.status === 'provisional' ? ' hold' : '') + (b.type === 'airbnb' ? ' abnb' : '') + '" title="' + esc(tip) + '" style="grid-row:' + (row + b._lane) + ';grid-column:' + (s0 + 1) + ' / ' + (e0 + 2) + ';background-color:' + v.color + '">' + esc(name) + (b.type === 'airbnb' ? ' · Airbnb' : '') + (b.ownerStay ? ' · Owner' : '') + '</div>';
     });
     row += n;
   }
